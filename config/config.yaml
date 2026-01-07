@@ -8,10 +8,11 @@ whisper_server:
   retry_attempts: 3
   retry_delay: 30  # seconds
 
-# Watch directories (mounted in container as /data)
+# Watch directories
 watch:
   directories:
-    - "/data"  # Maps to your host path via docker-compose volume
+    - "/data"     # Maps to your host path via docker-compose volume
+    - "/uploads"  # Files uploaded via web UI
 
   # File extensions to process
   extensions:

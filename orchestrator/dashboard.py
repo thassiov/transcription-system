@@ -10,10 +10,14 @@ from pathlib import Path
 from datetime import datetime, timedelta
 from typing import Optional
 from dataclasses import dataclass, asdict
-from flask import Flask, render_template_string, jsonify
+from flask import Flask, render_template_string, jsonify, request
 import yaml
 
 app = Flask(__name__)
+app.config['MAX_CONTENT_LENGTH'] = 10 * 1024 * 1024 * 1024  # 10GB max upload
+
+# Upload directory (separate volume with write permissions)
+UPLOAD_DIR = Path(os.environ.get('UPLOAD_DIR', '/uploads'))
 
 # Shared state (updated by orchestrator)
 class DashboardState:
@@ -365,7 +369,76 @@ DASHBOARD_HTML = """
             font-size: 12px;
             color: var(--text-secondary);
         }
-        
+
+        .upload-zone {
+            border: 2px dashed var(--bg-tertiary);
+            border-radius: 12px;
+            padding: 40px;
+            text-align: center;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            margin-bottom: 16px;
+        }
+
+        .upload-zone:hover, .upload-zone.dragover {
+            border-color: var(--accent);
+            background: rgba(88, 166, 255, 0.05);
+        }
+
+        .upload-zone.uploading {
+            border-color: var(--warning);
+            background: rgba(210, 153, 34, 0.05);
+        }
+
+        .upload-icon {
+            font-size: 48px;
+            margin-bottom: 16px;
+        }
+
+        .upload-text {
+            font-size: 16px;
+            margin-bottom: 8px;
+        }
+
+        .upload-hint {
+            font-size: 13px;
+            color: var(--text-secondary);
+        }
+
+        .upload-progress {
+            margin-top: 16px;
+            display: none;
+        }
+
+        .upload-progress.active {
+            display: block;
+        }
+
+        .upload-file-name {
+            font-size: 14px;
+            margin-bottom: 8px;
+            color: var(--text-secondary);
+        }
+
+        .upload-result {
+            margin-top: 16px;
+            padding: 12px;
+            border-radius: 8px;
+            display: none;
+        }
+
+        .upload-result.success {
+            display: block;
+            background: rgba(63, 185, 80, 0.15);
+            color: var(--success);
+        }
+
+        .upload-result.error {
+            display: block;
+            background: rgba(248, 81, 73, 0.15);
+            color: var(--error);
+        }
+
         .two-columns {
             display: grid;
             grid-template-columns: 1fr 1fr;
@@ -413,7 +486,30 @@ DASHBOARD_HTML = """
                 <div class="stat-subtext" id="eta">-</div>
             </div>
         </div>
-        
+
+        <div class="card">
+            <div class="card-header">
+                <span class="card-title">📤 Upload File</span>
+            </div>
+            <div class="upload-zone" id="upload-zone">
+                <div class="upload-icon">📁</div>
+                <div class="upload-text">Drop audio/video file here or click to browse</div>
+                <div class="upload-hint">Supports: MP4, MKV, WebM, MOV, AVI, M4A, MP3, WAV, FLAC, OGG (max 10GB)</div>
+                <input type="file" id="file-input" style="display: none" accept=".mp4,.mkv,.webm,.mov,.avi,.m4a,.mp3,.wav,.flac,.ogg">
+            </div>
+            <div class="upload-progress" id="upload-progress">
+                <div class="upload-file-name" id="upload-file-name">-</div>
+                <div class="progress-bar">
+                    <div class="progress-fill" id="upload-progress-bar" style="width: 0%"></div>
+                </div>
+                <div class="progress-text">
+                    <span id="upload-percent">0%</span>
+                    <span id="upload-size">-</span>
+                </div>
+            </div>
+            <div class="upload-result" id="upload-result"></div>
+        </div>
+
         <div class="card" id="current-card" style="display: none;">
             <div class="card-header">
                 <span class="card-title">🔄 Currently Processing</span>
@@ -612,9 +708,99 @@ DASHBOARD_HTML = """
         
         // Initial fetch
         fetchStatus();
-        
+
         // Auto-refresh every 5 seconds
         setInterval(fetchStatus, 5000);
+
+        // File upload handling
+        const uploadZone = document.getElementById('upload-zone');
+        const fileInput = document.getElementById('file-input');
+        const uploadProgress = document.getElementById('upload-progress');
+        const uploadResult = document.getElementById('upload-result');
+
+        uploadZone.addEventListener('click', () => fileInput.click());
+
+        uploadZone.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            uploadZone.classList.add('dragover');
+        });
+
+        uploadZone.addEventListener('dragleave', () => {
+            uploadZone.classList.remove('dragover');
+        });
+
+        uploadZone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            uploadZone.classList.remove('dragover');
+            const files = e.dataTransfer.files;
+            if (files.length > 0) {
+                uploadFile(files[0]);
+            }
+        });
+
+        fileInput.addEventListener('change', () => {
+            if (fileInput.files.length > 0) {
+                uploadFile(fileInput.files[0]);
+            }
+        });
+
+        function uploadFile(file) {
+            const formData = new FormData();
+            formData.append('file', file);
+
+            // Show progress
+            uploadZone.classList.add('uploading');
+            uploadProgress.classList.add('active');
+            uploadResult.className = 'upload-result';
+            uploadResult.textContent = '';
+            document.getElementById('upload-file-name').textContent = file.name;
+            document.getElementById('upload-size').textContent = formatSize(file.size / (1024 * 1024));
+
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', '/api/upload', true);
+
+            xhr.upload.onprogress = (e) => {
+                if (e.lengthComputable) {
+                    const percent = Math.round((e.loaded / e.total) * 100);
+                    document.getElementById('upload-progress-bar').style.width = percent + '%';
+                    document.getElementById('upload-percent').textContent = percent + '%';
+                }
+            };
+
+            xhr.onload = () => {
+                uploadZone.classList.remove('uploading');
+                uploadProgress.classList.remove('active');
+
+                try {
+                    const response = JSON.parse(xhr.responseText);
+                    if (xhr.status === 200 && response.success) {
+                        uploadResult.className = 'upload-result success';
+                        uploadResult.textContent = `✓ ${response.filename} queued for transcription (${response.size_mb} MB)`;
+                        // Refresh status to show new file in queue
+                        setTimeout(fetchStatus, 1000);
+                    } else {
+                        uploadResult.className = 'upload-result error';
+                        uploadResult.textContent = `✗ ${response.error || 'Upload failed'}`;
+                    }
+                } catch (e) {
+                    uploadResult.className = 'upload-result error';
+                    uploadResult.textContent = '✗ Upload failed: Invalid response';
+                }
+
+                // Reset file input
+                fileInput.value = '';
+            };
+
+            xhr.onerror = () => {
+                uploadZone.classList.remove('uploading');
+                uploadProgress.classList.remove('active');
+                uploadResult.className = 'upload-result error';
+                uploadResult.textContent = '✗ Upload failed: Network error';
+                fileInput.value = '';
+            };
+
+            xhr.send(formData);
+        }
     </script>
 </body>
 </html>
@@ -637,6 +823,57 @@ def api_status():
 def api_health():
     """Health check"""
     return jsonify({"status": "ok"})
+
+
+@app.route('/api/upload', methods=['POST'])
+def api_upload():
+    """Upload a file for transcription"""
+    if 'file' not in request.files:
+        return jsonify({"success": False, "error": "No file provided"}), 400
+
+    file = request.files['file']
+    if file.filename == '':
+        return jsonify({"success": False, "error": "No file selected"}), 400
+
+    # Validate extension
+    allowed_extensions = {'.mp4', '.mkv', '.webm', '.mov', '.avi', '.m4a', '.mp3', '.wav', '.flac', '.ogg'}
+    ext = Path(file.filename).suffix.lower()
+    if ext not in allowed_extensions:
+        return jsonify({
+            "success": False,
+            "error": f"Invalid file type '{ext}'. Allowed: {', '.join(sorted(allowed_extensions))}"
+        }), 400
+
+    # Create upload directory if needed
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
+    # Save file (use secure filename)
+    from werkzeug.utils import secure_filename
+    filename = secure_filename(file.filename)
+
+    # Add timestamp if file exists to avoid overwriting
+    dest_path = UPLOAD_DIR / filename
+    if dest_path.exists():
+        stem = dest_path.stem
+        timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+        filename = f"{stem}_{timestamp}{ext}"
+        dest_path = UPLOAD_DIR / filename
+
+    file.save(dest_path)
+
+    return jsonify({
+        "success": True,
+        "filename": filename,
+        "path": str(dest_path),
+        "size_mb": round(dest_path.stat().st_size / (1024**2), 1),
+        "message": f"File queued for transcription"
+    })
+
+
+@app.route('/api/queue', methods=['GET'])
+def api_queue():
+    """Get current queue status"""
+    return jsonify(state.get())
 
 
 def run_dashboard(host='0.0.0.0', port=8080):

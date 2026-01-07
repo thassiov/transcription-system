@@ -13,11 +13,13 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy application
 COPY watcher.py client.py formatter.py dashboard.py ./
 
-# Create non-root user
-RUN useradd --no-create-home --shell /bin/false appuser
+# Create non-root user and uploads directory
+RUN useradd --no-create-home --shell /bin/false appuser \
+    && mkdir -p /uploads \
+    && chown appuser:appuser /uploads
 
 # Volume mount points
-VOLUME ["/config", "/data"]
+VOLUME ["/config", "/data", "/uploads"]
 
 # Dashboard port
 EXPOSE 8080

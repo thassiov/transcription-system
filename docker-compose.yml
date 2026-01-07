@@ -13,6 +13,7 @@ services:
     volumes:
       - ./config:/config:ro
       - /mnt/copyparty:/data  # Change to your actual path
+      - uploads:/uploads      # Web UI uploads
     environment:
       - ORCHESTRATOR_CONFIG=/config/config.yaml
     healthcheck:
@@ -21,6 +22,9 @@ services:
       timeout: 10s
       retries: 3
       start_period: 10s
+
+volumes:
+  uploads:  # Persistent storage for uploaded files
 
 # Networks (optional - for integration with other services)
 # networks:
