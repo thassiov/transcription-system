@@ -178,22 +178,75 @@ In Proxmox UI:
 
 4. Start the LXC
 
-#### Step 2: Mount your media storage (optional)
+#### Step 2: Mount your media storage
 
-If your recordings are on a NAS or Proxmox storage:
+Choose based on where your files are stored:
+
+**Option A: Bind mount from Proxmox host (same node)**
+
+Best when Copyparty and orchestrator are LXCs on the same Proxmox node.
+
+On the Proxmox host (not inside LXC):
 
 ```bash
-# Example: NFS mount
+# Create shared directory on Proxmox host
+mkdir -p /mnt/storage/transcriptions
+
+# Stop both LXCs
+pct stop 100  # Copyparty LXC (replace with your CT ID)
+pct stop 101  # Orchestrator LXC (replace with your CT ID)
+
+# Add bind mount to Copyparty LXC
+pct set 100 -mp0 /mnt/storage/transcriptions,mp=/data/transcriptions
+
+# Add bind mount to Orchestrator LXC
+pct set 101 -mp0 /mnt/storage/transcriptions,mp=/mnt/media
+
+# Start both LXCs
+pct start 100
+pct start 101
+```
+
+Or edit configs directly in `/etc/pve/lxc/<CTID>.conf`:
+
+```bash
+# Copyparty LXC config
+mp0: /mnt/storage/transcriptions,mp=/data/transcriptions
+
+# Orchestrator LXC config
+mp0: /mnt/storage/transcriptions,mp=/mnt/media
+```
+
+Both LXCs now see the same files. Uploads to Copyparty appear instantly for the orchestrator.
+
+**Option B: NFS mount from NAS**
+
+If your recordings are on a separate NAS:
+
+```bash
+# Inside the orchestrator LXC
 apt update && apt install -y nfs-common
 mkdir -p /mnt/media
 echo "nas-ip:/path/to/media /mnt/media nfs defaults 0 0" >> /etc/fstab
 mount -a
 ```
 
-Or add a bind mount in Proxmox:
+**Option C: NFS from another LXC**
+
+If Copyparty LXC should export to orchestrator LXC:
+
 ```bash
-# On Proxmox host - add to /etc/pve/lxc/<CTID>.conf
-mp0: /path/on/proxmox,mp=/mnt/media
+# On Copyparty LXC - export the directory
+apt install -y nfs-kernel-server
+echo "/data/transcriptions 192.168.1.0/24(rw,sync,no_subtree_check)" >> /etc/exports
+exportfs -a
+systemctl enable nfs-server
+
+# On Orchestrator LXC - mount it
+apt install -y nfs-common
+mkdir -p /mnt/media
+echo "copyparty-lxc-ip:/data/transcriptions /mnt/media nfs defaults 0 0" >> /etc/fstab
+mount -a
 ```
 
 #### Step 3: Continue with Docker installation below
