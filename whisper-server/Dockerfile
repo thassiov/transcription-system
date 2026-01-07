@@ -1,0 +1,61 @@
+# Whisper Server - GPU Docker Image
+# Runs on Windows with Docker Desktop + WSL2 + NVIDIA GPU
+
+FROM nvidia/cuda:11.8-runtime-ubuntu22.04
+
+LABEL maintainer="transcription-system"
+LABEL description="WhisperX transcription server with GPU support"
+
+# Prevent interactive prompts
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Install system dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3.11 \
+    python3.11-venv \
+    python3-pip \
+    ffmpeg \
+    git \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Use python3.11 as default
+RUN update-alternatives --install /usr/bin/python python /usr/bin/python3.11 1 \
+    && update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.11 1
+
+WORKDIR /app
+
+# Install PyTorch with CUDA 11.8
+RUN pip install --no-cache-dir \
+    torch \
+    torchaudio \
+    --index-url https://download.pytorch.org/whl/cu118
+
+# Install WhisperX and dependencies
+RUN pip install --no-cache-dir \
+    whisperx \
+    flask \
+    flask-cors \
+    python-dotenv
+
+# Copy application
+COPY server.py transcribe.py ./
+
+# Create non-root user
+RUN useradd --no-create-home --shell /bin/false appuser \
+    && mkdir -p /app/temp \
+    && chown -R appuser:appuser /app
+
+# HuggingFace token (set via environment variable)
+ENV HF_TOKEN=""
+
+# Expose port
+EXPOSE 9000
+
+USER appuser
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
+    CMD curl -f http://localhost:9000/health || exit 1
+
+CMD ["python", "server.py"]

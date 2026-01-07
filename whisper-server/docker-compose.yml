@@ -1,0 +1,27 @@
+# Whisper Server - Docker Compose with GPU
+# For Windows with Docker Desktop + WSL2
+
+services:
+  whisper-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: whisper-server
+    restart: unless-stopped
+    ports:
+      - "9000:9000"
+    environment:
+      - HF_TOKEN=${HF_TOKEN:-}  # Set in .env file
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    # Optional: mount for custom models or cache
+    # volumes:
+    #   - whisper-cache:/home/appuser/.cache
+
+# volumes:
+#   whisper-cache:
