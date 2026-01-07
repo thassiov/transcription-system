@@ -1,7 +1,7 @@
 # Whisper Server - GPU Docker Image
 # Runs on Windows with Docker Desktop + WSL2 + NVIDIA GPU
 
-FROM nvidia/cuda:11.8-runtime-ubuntu22.04
+FROM nvidia/cuda:11.8.0-runtime-ubuntu22.04
 
 LABEL maintainer="transcription-system"
 LABEL description="WhisperX transcription server with GPU support"
