@@ -1,0 +1,76 @@
+# Transcription Orchestrator Configuration
+
+# Whisper Server (Gaming PC)
+whisper_server:
+  url: "http://192.168.1.XXX:9000"  # <-- Change to your gaming PC IP
+  timeout: 3600  # 1 hour timeout for long recordings
+  retry_attempts: 3
+  retry_delay: 30  # seconds
+
+# Watch directories (Copyparty paths)
+watch:
+  directories:
+    - "/mnt/copyparty/meetings"
+    # Add more directories as needed
+    # - "/mnt/copyparty/recordings"
+  
+  # File extensions to process
+  extensions:
+    - ".mp4"
+    - ".mkv"
+    - ".webm"
+    - ".mov"
+    - ".avi"
+    - ".m4a"
+    - ".mp3"
+    - ".wav"
+  
+  # Ignore patterns (regex)
+  ignore:
+    - ".*\\.tmp$"
+    - ".*\\.part$"
+    - "^\\."  # hidden files
+
+# Output settings
+output:
+  # Where to save transcriptions (same folder as source, or custom)
+  mode: "same_folder"  # or "custom_folder"
+  custom_folder: "/mnt/copyparty/transcriptions"
+  
+  # Output formats to generate
+  formats:
+    - json   # Full data with timestamps, speakers, words
+    - srt    # Subtitles (for video players)
+    - vtt    # Web subtitles
+    - txt    # Plain text
+
+# Transcription options
+transcription:
+  diarize: true        # Enable speaker identification
+  language: "auto"     # auto, en, pt, es, etc.
+
+# Processing
+processing:
+  # Wait for file to be stable (not being written)
+  stable_seconds: 10
+  
+  # Check interval for new files
+  poll_interval: 30  # seconds
+  
+  # Skip files already transcribed
+  skip_existing: true
+  
+  # Marker file to track processed files
+  marker_extension: ".transcribed"
+
+# Logging
+logging:
+  level: "INFO"  # DEBUG, INFO, WARNING, ERROR
+  file: "/var/log/transcription-orchestrator/orchestrator.log"
+  max_size: "10MB"
+  backup_count: 5
+
+# Dashboard
+dashboard:
+  enabled: true
+  port: 8080  # Access at http://orchestrator-ip:8080

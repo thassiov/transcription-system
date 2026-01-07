@@ -1,0 +1,16 @@
+# Transcription Orchestrator Requirements
+
+# HTTP client
+requests>=2.31.0
+
+# File watching
+watchdog>=3.0.0
+
+# Config
+pyyaml>=6.0.1
+
+# Logging
+python-json-logger>=2.0.7
+
+# Dashboard
+flask>=3.0.0

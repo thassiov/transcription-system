@@ -1,0 +1,16 @@
+# Whisper Server Requirements
+# For Windows with CUDA (GTX 1650)
+
+# Core
+flask>=3.0.0
+flask-cors>=4.0.0
+
+# WhisperX and dependencies
+# Note: Install PyTorch with CUDA first (see install.bat)
+whisperx>=3.1.1
+
+# Additional audio processing
+ffmpeg-python>=0.2.0
+
+# Utilities
+python-dotenv>=1.0.0

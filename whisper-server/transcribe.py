@@ -1,0 +1,240 @@
+"""
+Transcription logic using WhisperX
+Handles audio transcription with speaker diarization
+"""
+
+import torch
+import whisperx
+import gc
+import logging
+from typing import Optional
+from datetime import datetime
+
+logger = logging.getLogger(__name__)
+
+# Model configuration - optimized for GTX 1650 (4GB VRAM)
+MODEL_SIZE = "small"  # Options: tiny, base, small, medium
+DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+COMPUTE_TYPE = "float16" if DEVICE == "cuda" else "int8"
+BATCH_SIZE = 8  # Reduce if OOM errors occur
+
+# HuggingFace token for speaker diarization (pyannote)
+# Get your token at: https://huggingface.co/settings/tokens
+# Then accept terms at: https://huggingface.co/pyannote/speaker-diarization-3.1
+HF_TOKEN = None  # Set this or use environment variable HF_TOKEN
+
+# Global model cache
+_model = None
+_diarize_model = None
+
+
+def get_hf_token():
+    """Get HuggingFace token from env or config"""
+    import os
+    return HF_TOKEN or os.environ.get('HF_TOKEN')
+
+
+def get_system_info() -> dict:
+    """Get system information for health check"""
+    info = {
+        "model": MODEL_SIZE,
+        "device": DEVICE,
+        "compute_type": COMPUTE_TYPE,
+    }
+    
+    if torch.cuda.is_available():
+        info["gpu"] = torch.cuda.get_device_name(0)
+        info["vram_total"] = f"{torch.cuda.get_device_properties(0).total_memory / 1024**3:.1f}GB"
+        info["vram_free"] = f"{(torch.cuda.get_device_properties(0).total_memory - torch.cuda.memory_allocated()) / 1024**3:.1f}GB"
+    
+    info["diarization_available"] = get_hf_token() is not None
+    
+    return info
+
+
+def load_model():
+    """Load WhisperX model (cached)"""
+    global _model
+    
+    if _model is None:
+        logger.info(f"Loading WhisperX model '{MODEL_SIZE}' on {DEVICE}...")
+        _model = whisperx.load_model(
+            MODEL_SIZE,
+            device=DEVICE,
+            compute_type=COMPUTE_TYPE
+        )
+        logger.info("Model loaded successfully")
+    
+    return _model
+
+
+def load_diarize_model():
+    """Load speaker diarization model (cached)"""
+    global _diarize_model
+    
+    hf_token = get_hf_token()
+    if not hf_token:
+        logger.warning("No HuggingFace token set - diarization disabled")
+        return None
+    
+    if _diarize_model is None:
+        logger.info("Loading diarization model...")
+        _diarize_model = whisperx.DiarizationPipeline(
+            use_auth_token=hf_token,
+            device=DEVICE
+        )
+        logger.info("Diarization model loaded")
+    
+    return _diarize_model
+
+
+def transcribe_audio(
+    audio_path: str,
+    diarize: bool = True,
+    language: Optional[str] = None
+) -> dict:
+    """
+    Transcribe audio file with optional speaker diarization
+    
+    Args:
+        audio_path: Path to audio/video file
+        diarize: Enable speaker diarization
+        language: Force language (None for auto-detect)
+    
+    Returns:
+        dict with transcription results
+    """
+    
+    start_time = datetime.now()
+    
+    # Load audio
+    logger.info(f"Loading audio: {audio_path}")
+    audio = whisperx.load_audio(audio_path)
+    duration = len(audio) / 16000  # whisperx loads at 16kHz
+    logger.info(f"Audio duration: {duration:.1f}s ({duration/60:.1f} min)")
+    
+    # Load model and transcribe
+    model = load_model()
+    
+    logger.info("Transcribing...")
+    result = model.transcribe(
+        audio,
+        batch_size=BATCH_SIZE,
+        language=language
+    )
+    
+    detected_language = result.get("language", "unknown")
+    logger.info(f"Detected language: {detected_language}")
+    
+    # Align whisper output
+    logger.info("Aligning timestamps...")
+    model_a, metadata = whisperx.load_align_model(
+        language_code=detected_language,
+        device=DEVICE
+    )
+    result = whisperx.align(
+        result["segments"],
+        model_a,
+        metadata,
+        audio,
+        DEVICE,
+        return_char_alignments=False
+    )
+    
+    # Free alignment model memory
+    del model_a
+    gc.collect()
+    if DEVICE == "cuda":
+        torch.cuda.empty_cache()
+    
+    # Speaker diarization
+    speakers_found = []
+    if diarize:
+        diarize_model = load_diarize_model()
+        
+        if diarize_model:
+            logger.info("Running speaker diarization...")
+            try:
+                diarize_segments = diarize_model(audio)
+                result = whisperx.assign_word_speakers(diarize_segments, result)
+                
+                # Extract unique speakers
+                speakers_found = list(set(
+                    seg.get("speaker", "UNKNOWN")
+                    for seg in result.get("segments", [])
+                ))
+                logger.info(f"Found {len(speakers_found)} speakers: {speakers_found}")
+            except Exception as e:
+                logger.error(f"Diarization failed: {e}")
+        else:
+            logger.warning("Diarization skipped - no HF token")
+    
+    # Build response
+    processing_time = (datetime.now() - start_time).total_seconds()
+    
+    segments = []
+    full_text_parts = []
+    
+    for seg in result.get("segments", []):
+        segment_data = {
+            "start": round(seg["start"], 3),
+            "end": round(seg["end"], 3),
+            "text": seg["text"].strip(),
+        }
+        
+        if "speaker" in seg:
+            segment_data["speaker"] = seg["speaker"]
+        
+        # Include word-level timestamps if available
+        if "words" in seg:
+            segment_data["words"] = [
+                {
+                    "word": w.get("word", ""),
+                    "start": round(w.get("start", 0), 3),
+                    "end": round(w.get("end", 0), 3),
+                    "score": round(w.get("score", 0), 3)
+                }
+                for w in seg["words"]
+                if "word" in w
+            ]
+        
+        segments.append(segment_data)
+        
+        # Build full text with speaker labels
+        speaker = seg.get("speaker", "")
+        text = seg["text"].strip()
+        if speaker:
+            full_text_parts.append(f"[{speaker}] {text}")
+        else:
+            full_text_parts.append(text)
+    
+    response = {
+        "success": True,
+        "duration": round(duration, 2),
+        "language": detected_language,
+        "processing_time": round(processing_time, 2),
+        "realtime_factor": round(duration / processing_time, 2) if processing_time > 0 else 0,
+        "speakers": speakers_found,
+        "segments": segments,
+        "text": "\n".join(full_text_parts),
+        "model": MODEL_SIZE,
+        "device": DEVICE,
+    }
+    
+    logger.info(f"Transcription complete in {processing_time:.1f}s (RTF: {response['realtime_factor']:.1f}x)")
+    
+    return response
+
+
+def clear_gpu_memory():
+    """Clear GPU memory (useful between large files)"""
+    global _model, _diarize_model
+    
+    _model = None
+    _diarize_model = None
+    
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    
+    logger.info("GPU memory cleared")

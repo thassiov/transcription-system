@@ -1,0 +1,35 @@
+[Unit]
+Description=Transcription Orchestrator
+Documentation=https://github.com/your-repo/transcription-orchestrator
+After=network.target
+
+[Service]
+Type=simple
+User=transcription
+Group=transcription
+
+# Paths
+WorkingDirectory=/opt/transcription-orchestrator
+ExecStart=/opt/transcription-orchestrator/venv/bin/python watcher.py /etc/transcription-orchestrator/config.yaml
+
+# Environment
+Environment=PYTHONUNBUFFERED=1
+
+# Restart policy
+Restart=always
+RestartSec=10
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=transcription-orchestrator
+
+# Security
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/mnt/copyparty
+ReadWritePaths=/var/log/transcription-orchestrator
+
+[Install]
+WantedBy=multi-user.target
