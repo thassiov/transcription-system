@@ -127,5 +127,9 @@ echo.
 echo Test with:
 echo   curl http://localhost:9000/health
 echo.
+echo If you need to reinstall:
+echo   1. Run: clean.bat (removes venv)
+echo   2. Run: install.bat again
+echo.
 
 pause
