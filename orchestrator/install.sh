@@ -44,6 +44,7 @@ echo "[4/7] Copying application files..."
 cp watcher.py "$INSTALL_DIR/"
 cp client.py "$INSTALL_DIR/"
 cp formatter.py "$INSTALL_DIR/"
+cp dashboard.py "$INSTALL_DIR/"
 cp requirements.txt "$INSTALL_DIR/"
 
 echo

@@ -28,8 +28,11 @@ SyslogIdentifier=transcription-orchestrator
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/mnt/copyparty
+# NOTE: Add your watch directories here (from config.yaml)
+# ReadWritePaths=/mnt/copyparty
 ReadWritePaths=/var/log/transcription-orchestrator
+# For broader access, uncomment:
+# ProtectSystem=false
 
 [Install]
 WantedBy=multi-user.target

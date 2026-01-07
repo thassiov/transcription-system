@@ -1,11 +1,13 @@
 @echo off
+setlocal enabledelayedexpansion
 echo Starting Whisper Transcription Server...
 echo.
 
 :: Load environment variables from .env if exists
 if exist .env (
-    for /f "tokens=1,2 delims==" %%a in (.env) do (
-        if not "%%a"=="" if not "%%a:~0,1%"=="#" set "%%a=%%b"
+    for /f "usebackq tokens=1,* delims==" %%a in (".env") do (
+        set "line=%%a"
+        if not "!line:~0,1!"=="#" if not "%%a"=="" set "%%a=%%b"
     )
 )
 

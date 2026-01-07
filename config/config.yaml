@@ -1,0 +1,63 @@
+# Transcription Orchestrator Configuration (Docker)
+# Copy this file and edit for your environment
+
+# Whisper Server (Gaming PC)
+whisper_server:
+  url: "http://192.168.1.XXX:9000"  # <-- Change to your gaming PC IP
+  timeout: 3600  # 1 hour timeout for long recordings
+  retry_attempts: 3
+  retry_delay: 30  # seconds
+
+# Watch directories (mounted in container as /data)
+watch:
+  directories:
+    - "/data"  # Maps to your host path via docker-compose volume
+
+  # File extensions to process
+  extensions:
+    - ".mp4"
+    - ".mkv"
+    - ".webm"
+    - ".mov"
+    - ".avi"
+    - ".m4a"
+    - ".mp3"
+    - ".wav"
+
+  # Ignore patterns (regex)
+  ignore:
+    - ".*\\.tmp$"
+    - ".*\\.part$"
+    - "^\\."  # hidden files
+
+# Output settings
+output:
+  mode: "same_folder"  # outputs saved alongside source files
+
+  # Output formats to generate
+  formats:
+    - json   # Full data with timestamps, speakers, words
+    - srt    # Subtitles (for video players)
+    - vtt    # Web subtitles
+    - txt    # Plain text
+
+# Transcription options
+transcription:
+  diarize: true        # Enable speaker identification
+  language: "auto"     # auto, en, pt, es, etc.
+
+# Processing
+processing:
+  stable_seconds: 10   # Wait for file to stop changing
+  poll_interval: 30    # Check interval (seconds)
+  skip_existing: true  # Skip already transcribed files
+  marker_extension: ".transcribed"
+
+# Logging
+logging:
+  level: "INFO"  # DEBUG, INFO, WARNING, ERROR
+
+# Dashboard
+dashboard:
+  enabled: true
+  port: 8080

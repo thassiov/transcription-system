@@ -77,7 +77,46 @@ Automatic transcription of meeting recordings with speaker diarization.
    netsh advfirewall firewall add rule name="Whisper Server" dir=in action=allow protocol=tcp localport=9000
    ```
 
-### Part 2: Proxmox LXC
+### Part 2: Orchestrator (Docker - Recommended)
+
+1. **Copy files to your server**
+   ```bash
+   scp -r transcription-system user@server:/opt/
+   ```
+
+2. **Configure**
+   ```bash
+   cd /opt/transcription-system
+   nano config/config.yaml
+   ```
+
+   Update:
+   - `whisper_server.url`: Your gaming PC IP (e.g., `http://192.168.1.100:9000`)
+
+3. **Edit docker-compose.yml volumes**
+   ```yaml
+   volumes:
+     - ./config:/config:ro
+     - /mnt/copyparty:/data  # <-- Change to your media path
+   ```
+
+4. **Start with Docker**
+   ```bash
+   make build
+   make up
+   # Or: docker compose up -d
+   ```
+
+5. **Check dashboard**
+   - Open http://your-server:8080
+
+6. **Check logs**
+   ```bash
+   make logs
+   # Or: docker compose logs -f
+   ```
+
+### Part 2 (Alternative): Manual Install on LXC
 
 1. **Create LXC container**
    - Template: Debian 12 or Ubuntu 22.04
@@ -104,7 +143,7 @@ Automatic transcription of meeting recordings with speaker diarization.
    ```bash
    nano /etc/transcription-orchestrator/config.yaml
    ```
-   
+
    Update:
    - `whisper_server.url`: Your gaming PC IP (e.g., `http://192.168.1.100:9000`)
    - `watch.directories`: Your Copyparty path (e.g., `/mnt/copyparty/meetings`)

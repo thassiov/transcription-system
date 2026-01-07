@@ -1,0 +1,28 @@
+# Transcription System - Docker Compose
+# Orchestrator only (whisper-server runs on Windows Gaming PC)
+
+services:
+  orchestrator:
+    build:
+      context: ./orchestrator
+      dockerfile: Dockerfile
+    container_name: transcription-orchestrator
+    restart: unless-stopped
+    ports:
+      - "8080:8080"  # Dashboard
+    volumes:
+      - ./config:/config:ro
+      - /mnt/copyparty:/data  # Change to your actual path
+    environment:
+      - ORCHESTRATOR_CONFIG=/config/config.yaml
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+# Networks (optional - for integration with other services)
+# networks:
+#   default:
+#     name: transcription-net
