@@ -146,11 +146,65 @@ Look for your LAN IP (usually `192.168.x.x`). You'll need this for the orchestra
 
 ## Part 2: Linux Server (Orchestrator)
 
-### Prerequisites
+You can run the orchestrator on any Linux machine with Docker. Below are two options:
 
-- Linux server (Proxmox LXC, VM, bare metal, etc.)
-- Docker installed
-- Network access to Gaming PC
+- **Option A:** Proxmox LXC (lightweight container on your Proxmox server)
+- **Option B:** Any Linux machine (VM, bare metal, your local dev machine)
+
+---
+
+### Option A: Proxmox LXC Setup
+
+#### Step 1: Create the LXC container
+
+In Proxmox UI:
+
+1. Click **Create CT**
+2. Fill in:
+   - **Hostname:** `transcription-orchestrator`
+   - **Template:** Debian 12 or Ubuntu 22.04
+   - **Disk:** 8GB (for Docker images)
+   - **CPU:** 1 core
+   - **RAM:** 512MB - 1GB
+   - **Network:** DHCP or static IP on your LAN
+
+3. **Before starting**, enable nesting for Docker support:
+   - Select the LXC → **Options** → **Features**
+   - Check **nesting=1**
+   - Or via CLI on Proxmox host:
+     ```bash
+     pct set <CTID> --features nesting=1
+     ```
+
+4. Start the LXC
+
+#### Step 2: Mount your media storage (optional)
+
+If your recordings are on a NAS or Proxmox storage:
+
+```bash
+# Example: NFS mount
+apt update && apt install -y nfs-common
+mkdir -p /mnt/media
+echo "nas-ip:/path/to/media /mnt/media nfs defaults 0 0" >> /etc/fstab
+mount -a
+```
+
+Or add a bind mount in Proxmox:
+```bash
+# On Proxmox host - add to /etc/pve/lxc/<CTID>.conf
+mp0: /path/on/proxmox,mp=/mnt/media
+```
+
+#### Step 3: Continue with Docker installation below
+
+---
+
+### Option B: Any Linux Machine
+
+Works on any Debian/Ubuntu machine, WSL2, or your local dev box.
+
+---
 
 ### Step 1: Install Docker (if not already)
 
