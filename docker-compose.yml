@@ -1,5 +1,5 @@
 # Transcription System - Docker Compose
-# Orchestrator only (whisper-server runs on Windows Gaming PC)
+# Orchestrator + observability (whisper-server runs on Windows Gaming PC)
 
 services:
   orchestrator:
@@ -12,10 +12,15 @@ services:
       - "8080:8080"  # Dashboard
     volumes:
       - ./config:/config:ro
-      - /mnt/copyparty:/data  # Change to your actual path
+      - /mnt/media:/data  # Change to your actual path
       - uploads:/uploads      # Web UI uploads
     environment:
       - ORCHESTRATOR_CONFIG=/config/config.yaml
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8080/api/health"]
       interval: 30s
@@ -23,10 +28,32 @@ services:
       retries: 3
       start_period: 10s
 
-volumes:
-  uploads:  # Persistent storage for uploaded files
+  node-exporter:
+    image: prom/node-exporter:latest
+    container_name: transcription-node-exporter
+    restart: unless-stopped
+    ports:
+      - "9100:9100"
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    command:
+      - '--path.procfs=/host/proc'
+      - '--path.sysfs=/host/sys'
+      - '--path.rootfs=/rootfs'
+      - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)'
 
-# Networks (optional - for integration with other services)
-# networks:
-#   default:
-#     name: transcription-net
+  promtail:
+    image: grafana/promtail:latest
+    container_name: transcription-promtail
+    restart: unless-stopped
+    volumes:
+      - ./config/promtail-config.yaml:/etc/promtail/config.yaml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - promtail-positions:/var/lib/promtail
+    command: -config.file=/etc/promtail/config.yaml
+
+volumes:
+  uploads:
+  promtail-positions:

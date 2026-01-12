@@ -9,9 +9,16 @@ services:
     container_name: whisper-server
     restart: unless-stopped
     ports:
-      - "9000:9000"
+      - "9000:9000"   # Transcription API + /metrics
     environment:
       - HF_TOKEN=${HF_TOKEN:-}  # Set in .env file
+    volumes:
+      - whisper-logs:/var/log/whisper
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
     deploy:
       resources:
         reservations:
@@ -19,9 +26,24 @@ services:
             - driver: nvidia
               count: 1
               capabilities: [gpu]
-    # Optional: mount for custom models or cache
-    # volumes:
-    #   - whisper-cache:/home/appuser/.cache
 
-# volumes:
-#   whisper-cache:
+  promtail:
+    image: grafana/promtail:latest
+    container_name: whisper-promtail
+    restart: unless-stopped
+    volumes:
+      - ./promtail-config.yaml:/etc/promtail/config.yaml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - promtail-positions:/var/lib/promtail
+    command: -config.file=/etc/promtail/config.yaml
+    depends_on:
+      - whisper-server
+
+volumes:
+  whisper-logs:
+  promtail-positions:
+
+# NOTE: For Windows host metrics, install windows_exporter separately:
+# https://github.com/prometheus-community/windows_exporter/releases
+# Run: msiexec /i windows_exporter-<version>-amd64.msi
+# Exposes metrics on :9182
