@@ -41,12 +41,13 @@ RUN pip install --no-cache-dir \
 # Copy application
 COPY server.py transcribe.py ./
 
-# Create non-root user
-RUN useradd --no-create-home --shell /bin/false appuser \
+# Create non-root user with home directory for HuggingFace cache
+RUN useradd --create-home --shell /bin/false appuser \
     && mkdir -p /app/temp \
     && chown -R appuser:appuser /app
 
-# HuggingFace token (set via environment variable)
+# HuggingFace config - cache directory and token
+ENV HF_HOME=/home/appuser/.cache/huggingface
 ENV HF_TOKEN=""
 
 # Expose port
