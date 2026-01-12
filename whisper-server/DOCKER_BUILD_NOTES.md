@@ -197,3 +197,28 @@ Health endpoint response:
 
 ### Key Lesson
 The original build failures were caused by **disk space exhaustion**, not download timeouts. The cudnn download kept failing because there wasn't enough space to store the downloaded packages. Once disk space was freed and the credential issue was bypassed, the build completed successfully.
+
+---
+
+## WSL Location
+
+WSL distributions have been moved to D: drive to free space on C:.
+
+**Location**: `D:\WSL\`
+- `D:\WSL\Ubuntu\` - Ubuntu distribution
+- Docker Desktop auto-manages its own distribution
+
+**To move WSL to another drive** (if needed again):
+```powershell
+# Export
+wsl --export Ubuntu D:\WSL\ubuntu-backup.tar
+
+# Unregister (frees space)
+wsl --unregister Ubuntu
+
+# Import to new location
+wsl --import Ubuntu D:\WSL\Ubuntu D:\WSL\ubuntu-backup.tar
+
+# Set as default
+wsl --set-default Ubuntu
+```
