@@ -25,10 +25,10 @@ RUN update-alternatives --install /usr/bin/python python /usr/bin/python3.11 1 \
 
 WORKDIR /app
 
-# Install PyTorch with CUDA 11.8
+# Install PyTorch 2.5 with CUDA 11.8 (2.6+ has breaking weights_only change)
 RUN pip install --no-cache-dir \
-    torch \
-    torchaudio \
+    torch==2.5.1 \
+    torchaudio==2.5.1 \
     --index-url https://download.pytorch.org/whl/cu118
 
 # Install WhisperX and dependencies
