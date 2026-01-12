@@ -10,6 +10,14 @@ import logging
 from typing import Optional
 from datetime import datetime
 
+# PyTorch 2.6+ requires allowlisting for model loading
+# WhisperX uses omegaconf which needs to be trusted
+try:
+    from omegaconf import DictConfig, ListConfig
+    torch.serialization.add_safe_globals([DictConfig, ListConfig])
+except ImportError:
+    pass
+
 logger = logging.getLogger(__name__)
 
 # Model configuration - optimized for GTX 1650 (4GB VRAM)
