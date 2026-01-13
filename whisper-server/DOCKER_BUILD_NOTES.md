@@ -222,3 +222,57 @@ wsl --import Ubuntu D:\WSL\Ubuntu D:\WSL\ubuntu-backup.tar
 # Set as default
 wsl --set-default Ubuntu
 ```
+
+---
+
+## Issue 3: PyTorch 2.6+ weights_only Error (SOLVED)
+
+### Problem
+Transcription fails with error:
+```
+Weights only load failed. Unsupported global: GLOBAL omegaconf.listconfig.ListConfig was not an allowed global by default.
+```
+
+### Root Cause
+- PyTorch 2.6+ changed `torch.load()` default from `weights_only=False` to `weights_only=True`
+- This is a security measure to prevent arbitrary code execution from untrusted model files
+- WhisperX/pyannote models contain OmegaConf config objects not in PyTorch's safe list
+- whisperx upgrades PyTorch from 2.5.1 to 2.8.0 during install
+
+### Failed Attempts
+1. `torch.serialization.add_safe_globals()` - endless whack-a-mole with types
+2. Monkey-patching `torch.load` - libraries cache the original before patch runs
+3. `sitecustomize.py` - runs after torch is already imported
+4. Pinning PyTorch to 2.5.1 - requires full rebuild
+
+### Solution
+Set environment variable in docker-compose.yml:
+```yaml
+environment:
+  - TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=true
+```
+
+This forces PyTorch to use `weights_only=False` globally. No rebuild required.
+
+### Reference
+- [WhisperX Issue #1304](https://github.com/m-bain/whisperX/issues/1304)
+
+---
+
+## Issue 4: Slow Development Iteration (SOLVED)
+
+### Problem
+Any code change to `server.py` or `transcribe.py` required full Docker rebuild (~30 min).
+
+### Solution
+Add volume mounts in docker-compose.yml:
+```yaml
+volumes:
+  - ./server.py:/app/server.py:ro
+  - ./transcribe.py:/app/transcribe.py:ro
+```
+
+Now code changes just need:
+```bash
+docker compose restart whisper-server  # ~10 seconds
+```

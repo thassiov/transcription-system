@@ -12,8 +12,11 @@ services:
       - "9000:9000"   # Transcription API + /metrics
     environment:
       - HF_TOKEN=${HF_TOKEN:-}  # Set in .env file
+      - TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=true  # Fix PyTorch 2.6+ weights_only issue
     volumes:
       - whisper-logs:/var/log/whisper
+      - ./server.py:/app/server.py:ro
+      - ./transcribe.py:/app/transcribe.py:ro
     logging:
       driver: json-file
       options:

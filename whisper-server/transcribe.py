@@ -3,12 +3,14 @@ Transcription logic using WhisperX
 Handles audio transcription with speaker diarization
 """
 
-import torch
-import whisperx
 import gc
 import logging
+import typing
 from typing import Optional
 from datetime import datetime
+
+import torch
+import whisperx
 
 logger = logging.getLogger(__name__)
 
