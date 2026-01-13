@@ -225,7 +225,18 @@ def transcribe_audio(
     }
     
     logger.info(f"Transcription complete in {processing_time:.1f}s (RTF: {response['realtime_factor']:.1f}x)")
-    
+
+    # Clear diarization model after each run to free VRAM (it's large)
+    # Whisper model stays cached for faster subsequent runs
+    global _diarize_model
+    if _diarize_model is not None:
+        del _diarize_model
+        _diarize_model = None
+        gc.collect()
+        if DEVICE == "cuda":
+            torch.cuda.empty_cache()
+        logger.info("Diarization model unloaded to free VRAM")
+
     return response
 
 
