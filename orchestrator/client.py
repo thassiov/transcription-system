@@ -5,8 +5,10 @@ Client for communicating with the Whisper transcription server
 import requests
 import logging
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Callable
 import time
+
+from requests_toolbelt import MultipartEncoder, MultipartEncoderMonitor
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +45,20 @@ class WhisperClient:
         """Check if server is available"""
         health = self.health_check()
         return health.get("status") == "ok"
-    
+
+    def get_status(self) -> dict:
+        """Get detailed whisper server status"""
+        try:
+            response = requests.get(
+                f"{self.server_url}/status",
+                timeout=5
+            )
+            response.raise_for_status()
+            return response.json()
+        except requests.RequestException as e:
+            logger.error(f"Status check failed: {e}")
+            return {"state": "error", "error": str(e)}
+
     def wait_for_server(self, max_wait: int = 300) -> bool:
         """Wait for server to become available"""
         start_time = time.time()
@@ -60,51 +75,63 @@ class WhisperClient:
         self,
         file_path: str,
         diarize: bool = True,
-        language: Optional[str] = None
+        language: Optional[str] = None,
+        progress_callback: Optional[Callable[[int, int], None]] = None
     ) -> dict:
         """
-        Send file to server for transcription
-        
+        Send file to server for transcription with upload progress tracking
+
         Args:
             file_path: Path to audio/video file
             diarize: Enable speaker diarization
             language: Force language (None for auto)
-        
+            progress_callback: Called with (bytes_sent, total_bytes) during upload
+
         Returns:
             Transcription result dict
         """
         file_path = Path(file_path)
-        
+
         if not file_path.exists():
             raise FileNotFoundError(f"File not found: {file_path}")
-        
-        file_size = file_path.stat().st_size / (1024 * 1024)  # MB
-        logger.info(f"Sending {file_path.name} ({file_size:.1f} MB) to server...")
-        
-        # Prepare form data
-        data = {
-            'diarize': str(diarize).lower(),
-        }
-        if language:
-            data['language'] = language
-        
+
+        file_size = file_path.stat().st_size
+        file_size_mb = file_size / (1024 * 1024)
+        logger.info(f"Sending {file_path.name} ({file_size_mb:.1f} MB) to server...")
+
         # Send with retries
         last_error = None
         for attempt in range(1, self.retry_attempts + 1):
             try:
+                # Create multipart encoder for streaming upload
                 with open(file_path, 'rb') as f:
-                    files = {'file': (file_path.name, f)}
-                    
+                    fields = {
+                        'file': (file_path.name, f, 'application/octet-stream'),
+                        'diarize': str(diarize).lower(),
+                    }
+                    if language:
+                        fields['language'] = language
+
+                    encoder = MultipartEncoder(fields=fields)
+
+                    # Wrap with monitor for progress callback
+                    if progress_callback:
+                        def callback(monitor):
+                            progress_callback(monitor.bytes_read, monitor.len)
+                        monitor = MultipartEncoderMonitor(encoder, callback)
+                    else:
+                        monitor = encoder
+
                     response = requests.post(
                         f"{self.server_url}/transcribe",
-                        files=files,
-                        data=data,
+                        data=monitor,
+                        headers={'Content-Type': monitor.content_type},
                         timeout=self.timeout
                     )
-                
+
                 response.raise_for_status()
                 result = response.json()
-                
+
                 if result.get("success"):
                     logger.info(
                         f"Transcription complete: {result.get('duration', 0):.1f}s audio "
@@ -114,17 +141,17 @@ class WhisperClient:
                     return result
                 else:
                     raise Exception(result.get("error", "Unknown error"))
-                    
+
             except requests.Timeout:
                 last_error = "Request timed out"
                 logger.warning(f"Attempt {attempt}/{self.retry_attempts}: Timeout")
-                
+
             except requests.RequestException as e:
                 last_error = str(e)
                 logger.warning(f"Attempt {attempt}/{self.retry_attempts}: {e}")
-            
+
             if attempt < self.retry_attempts:
                 logger.info(f"Retrying in {self.retry_delay}s...")
                 time.sleep(self.retry_delay)
-        
+
         raise Exception(f"Transcription failed after {self.retry_attempts} attempts: {last_error}")

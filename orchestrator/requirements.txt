@@ -2,6 +2,7 @@
 
 # HTTP client
 requests>=2.31.0
+requests-toolbelt>=1.0.0  # For streaming upload with progress
 
 # File watching
 watchdog>=3.0.0

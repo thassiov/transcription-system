@@ -32,7 +32,12 @@ class DashboardState:
             "completed_files": [],
             "failed_files": [],
             "server_status": {},
-            "last_update": None
+            "last_update": None,
+            # New fields for upload/processing tracking
+            "upload_bytes_sent": 0,
+            "upload_bytes_total": 0,
+            "whisper_state": None,    # idle | receiving | processing
+            "whisper_stage": None,    # loading | transcribing | aligning | diarizing
         }
     
     def update(self, **kwargs):
@@ -46,6 +51,17 @@ class DashboardState:
 
 # Global state instance
 state = DashboardState()
+
+# Metrics counters for Prometheus
+metrics_lock = threading.Lock()
+metrics = {
+    "files_discovered_total": 0,
+    "files_sent_total": 0,
+    "files_completed_total": 0,
+    "files_failed_total": 0,
+    "bytes_sent_total": 0,
+    "audio_seconds_total": 0.0,
+}
 
 
 def get_file_duration_estimate(file_path: Path) -> Optional[float]:
@@ -876,6 +892,53 @@ def api_queue():
     return jsonify(state.get())
 
 
+@app.route('/metrics', methods=['GET'])
+def prometheus_metrics():
+    """Prometheus metrics endpoint"""
+    from flask import Response
+
+    current = state.get()
+    pending_count = len(current.get("pending_files", []))
+
+    with metrics_lock:
+        lines = [
+            "# HELP orchestrator_files_discovered_total Files found in watch directories",
+            "# TYPE orchestrator_files_discovered_total counter",
+            f"orchestrator_files_discovered_total {metrics['files_discovered_total']}",
+            "",
+            "# HELP orchestrator_files_queued Current queue depth",
+            "# TYPE orchestrator_files_queued gauge",
+            f"orchestrator_files_queued {pending_count}",
+            "",
+            "# HELP orchestrator_files_sent_total Files sent to whisper server",
+            "# TYPE orchestrator_files_sent_total counter",
+            f"orchestrator_files_sent_total {metrics['files_sent_total']}",
+            "",
+            "# HELP orchestrator_files_completed_total Successfully processed files",
+            "# TYPE orchestrator_files_completed_total counter",
+            f"orchestrator_files_completed_total {metrics['files_completed_total']}",
+            "",
+            "# HELP orchestrator_files_failed_total Failed files",
+            "# TYPE orchestrator_files_failed_total counter",
+            f"orchestrator_files_failed_total {metrics['files_failed_total']}",
+            "",
+            "# HELP orchestrator_bytes_sent_total Bytes sent to whisper server",
+            "# TYPE orchestrator_bytes_sent_total counter",
+            f"orchestrator_bytes_sent_total {metrics['bytes_sent_total']}",
+            "",
+            "# HELP orchestrator_audio_seconds_total Total audio seconds processed",
+            "# TYPE orchestrator_audio_seconds_total counter",
+            f"orchestrator_audio_seconds_total {metrics['audio_seconds_total']:.2f}",
+            "",
+            "# HELP orchestrator_currently_processing Is orchestrator currently processing a file",
+            "# TYPE orchestrator_currently_processing gauge",
+            f"orchestrator_currently_processing {1 if current.get('current_file') else 0}",
+            "",
+        ]
+
+    return Response("\n".join(lines) + "\n", mimetype="text/plain")
+
+
 def run_dashboard(host='0.0.0.0', port=8080):
     """Run dashboard server"""
     app.run(host=host, port=port, threaded=True)
@@ -887,4 +950,4 @@ def update_state(**kwargs):
 
 
 # Allow importing state updater
-__all__ = ['run_dashboard', 'update_state', 'state', 'scan_directory_status']
+__all__ = ['run_dashboard', 'update_state', 'state', 'scan_directory_status', 'metrics', 'metrics_lock']

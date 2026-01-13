@@ -18,7 +18,7 @@ import yaml
 
 from client import WhisperClient
 from formatter import save_all_formats
-from dashboard import run_dashboard, update_state, scan_directory_status
+from dashboard import run_dashboard, update_state, scan_directory_status, metrics, metrics_lock
 
 # Setup logging
 def setup_logging(config: dict):
@@ -214,58 +214,89 @@ class TranscriptionOrchestrator:
         )
 
     def process_file(self, file_path: Path) -> bool:
-        """Process a single file"""
+        """Process a single file with upload progress and status polling"""
         logger.info(f"Processing: {file_path}")
-        
+
         # Update dashboard - starting
         self.current_file = str(file_path)
         self.current_start_time = datetime.now()
+        file_size = file_path.stat().st_size
         self._update_dashboard()
-        
+
+        # Track upload progress
+        def on_upload_progress(bytes_sent: int, total_bytes: int):
+            update_state(
+                upload_bytes_sent=bytes_sent,
+                upload_bytes_total=total_bytes,
+                whisper_state="uploading"
+            )
+
         try:
             # Check if file is stable
             if not self._is_file_stable(file_path):
                 logger.warning(f"File not stable, skipping: {file_path}")
                 return False
-            
+
             # Get transcription options
             trans_config = self.config.get("transcription", {})
             diarize = trans_config.get("diarize", True)
             language = trans_config.get("language")
             if language == "auto":
                 language = None
-            
-            # Send for transcription
+
+            # Update metrics - file sent
+            with metrics_lock:
+                metrics["files_sent_total"] += 1
+                metrics["bytes_sent_total"] += file_size
+
+            # Send for transcription with progress tracking
+            # Note: The request blocks until complete, but whisper /status is pollable
             result = self.client.transcribe(
                 str(file_path),
                 diarize=diarize,
-                language=language
+                language=language,
+                progress_callback=on_upload_progress
             )
-            
+
             if not result.get("success"):
                 logger.error(f"Transcription failed: {result.get('error')}")
+                with metrics_lock:
+                    metrics["files_failed_total"] += 1
                 return False
-            
+
+            # Update metrics - success
+            with metrics_lock:
+                metrics["files_completed_total"] += 1
+                metrics["audio_seconds_total"] += result.get("duration", 0)
+
             # Save outputs
             output_base = self._get_output_base_path(file_path)
             formats = self.config.get("output", {}).get("formats", ["json", "srt", "txt"])
-            
+
             saved = save_all_formats(result, str(output_base), formats)
-            
+
             # Mark as processed
             self._mark_processed(file_path, result)
-            
+
             logger.info(f"Complete: {file_path.name} -> {len(saved)} output files")
             return True
-            
+
         except Exception as e:
             logger.error(f"Failed to process {file_path}: {e}", exc_info=True)
+            with metrics_lock:
+                metrics["files_failed_total"] += 1
             return False
-        
+
         finally:
             # Update dashboard - finished
             self.current_file = None
             self.current_start_time = None
+            update_state(
+                upload_bytes_sent=0,
+                upload_bytes_total=0,
+                whisper_state=None,
+                whisper_stage=None
+            )
             self._update_dashboard()
     
     def scan_directories(self) -> list:
@@ -294,20 +325,24 @@ class TranscriptionOrchestrator:
         """Run a single scan and process cycle"""
         # Update dashboard
         self._update_dashboard()
-        
+
         # Check server availability
         if not self.client.is_available():
             logger.warning("Whisper server not available, waiting...")
             if not self.client.wait_for_server(max_wait=60):
                 logger.error("Server not available, skipping cycle")
                 return
-        
+
         # Scan for new files
         new_files = self.scan_directories()
-        
+
         if new_files:
             logger.info(f"Found {len(new_files)} new file(s) to process")
-            
+
+            # Update discovered count (only count newly discovered)
+            with metrics_lock:
+                metrics["files_discovered_total"] += len(new_files)
+
             for file_path in new_files:
                 self.process_file(file_path)
         else:

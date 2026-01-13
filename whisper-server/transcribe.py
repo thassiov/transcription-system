@@ -94,31 +94,39 @@ def load_diarize_model():
 def transcribe_audio(
     audio_path: str,
     diarize: bool = True,
-    language: Optional[str] = None
+    language: Optional[str] = None,
+    status_callback: Optional[typing.Callable[[str], None]] = None
 ) -> dict:
     """
     Transcribe audio file with optional speaker diarization
-    
+
     Args:
         audio_path: Path to audio/video file
         diarize: Enable speaker diarization
         language: Force language (None for auto-detect)
-    
+        status_callback: Called with stage name at each processing step
+
     Returns:
         dict with transcription results
     """
-    
+
+    def set_stage(stage: str):
+        if status_callback:
+            status_callback(stage)
+
     start_time = datetime.now()
-    
+
     # Load audio
+    set_stage("loading")
     logger.info(f"Loading audio: {audio_path}")
     audio = whisperx.load_audio(audio_path)
     duration = len(audio) / 16000  # whisperx loads at 16kHz
     logger.info(f"Audio duration: {duration:.1f}s ({duration/60:.1f} min)")
     
     # Load model and transcribe
+    set_stage("transcribing")
     model = load_model()
-    
+
     logger.info("Transcribing...")
     result = model.transcribe(
         audio,
@@ -130,6 +138,7 @@ def transcribe_audio(
     logger.info(f"Detected language: {detected_language}")
     
     # Align whisper output
+    set_stage("aligning")
     logger.info("Aligning timestamps...")
     model_a, metadata = whisperx.load_align_model(
         language_code=detected_language,
@@ -153,8 +162,9 @@ def transcribe_audio(
     # Speaker diarization
     speakers_found = []
     if diarize:
+        set_stage("diarizing")
         diarize_model = load_diarize_model()
-        
+
         if diarize_model:
             logger.info("Running speaker diarization...")
             try:
