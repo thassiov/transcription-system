@@ -11,6 +11,7 @@ from datetime import datetime
 
 import torch
 import whisperx
+from whisperx.diarize import DiarizationPipeline
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +82,7 @@ def load_diarize_model():
     
     if _diarize_model is None:
         logger.info("Loading diarization model...")
-        _diarize_model = whisperx.DiarizationPipeline(
+        _diarize_model = DiarizationPipeline(
             use_auth_token=hf_token,
             device=DEVICE
         )
