@@ -37,17 +37,72 @@ current_status = {
 
 # Metrics counters - for Prometheus
 metrics_lock = threading.Lock()
-metrics = {
-    "transcriptions_total": 0,
-    "transcriptions_failed": 0,
-    "audio_seconds_total": 0.0,
-    "processing_seconds_total": 0.0,
-    "last_realtime_factor": 0.0,
-    "last_duration_seconds": 0.0,
-    "last_processing_seconds": 0.0,
-    "currently_processing": 0,
-    "start_time": time.time(),
-}
+METRICS_FILE = "/data/metrics.json"  # Persistent storage
+
+def load_metrics():
+    """Load metrics from file if exists"""
+    import json
+    default = {
+        "transcriptions_total": 0,
+        "transcriptions_failed": 0,
+        "audio_seconds_total": 0.0,
+        "processing_seconds_total": 0.0,
+        "last_realtime_factor": 0.0,
+        "last_duration_seconds": 0.0,
+        "last_processing_seconds": 0.0,
+        "currently_processing": 0,
+        "start_time": time.time(),
+    }
+    try:
+        with open(METRICS_FILE, 'r') as f:
+            saved = json.load(f)
+            # Merge saved counters with defaults (keep counters, reset gauges)
+            default["transcriptions_total"] = saved.get("transcriptions_total", 0)
+            default["transcriptions_failed"] = saved.get("transcriptions_failed", 0)
+            default["audio_seconds_total"] = saved.get("audio_seconds_total", 0.0)
+            default["processing_seconds_total"] = saved.get("processing_seconds_total", 0.0)
+    except (FileNotFoundError, json.JSONDecodeError):
+        pass
+    return default
+
+def save_metrics():
+    """Save metrics to file"""
+    import json
+    import os
+    os.makedirs(os.path.dirname(METRICS_FILE), exist_ok=True)
+    with open(METRICS_FILE, 'w') as f:
+        json.dump(metrics, f)
+
+ERRORS_FILE = "/data/errors.json"
+
+def log_error(filename: str, error: str):
+    """Log error to file for Loki/Grafana"""
+    import json
+    import os
+    from datetime import datetime
+
+    os.makedirs(os.path.dirname(ERRORS_FILE), exist_ok=True)
+
+    # Load existing errors
+    errors = []
+    try:
+        with open(ERRORS_FILE, 'r') as f:
+            errors = json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        pass
+
+    # Append new error (keep last 100)
+    errors.append({
+        "timestamp": datetime.now().isoformat(),
+        "file": filename,
+        "error": error
+    })
+    errors = errors[-100:]  # Keep last 100
+
+    with open(ERRORS_FILE, 'w') as f:
+        json.dump(errors, f, indent=2)
+
+metrics = load_metrics()
 
 # Setup logging
 logging.basicConfig(
@@ -82,6 +137,18 @@ def health_check():
     if state == "processing" and stage:
         response["stage"] = stage
     return jsonify(response)
+
+
+@app.route('/errors', methods=['GET'])
+def get_errors():
+    """Get recent transcription errors"""
+    import json
+    try:
+        with open(ERRORS_FILE, 'r') as f:
+            errors = json.load(f)
+        return jsonify(errors)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return jsonify([])
 
 
 @app.route('/transcribe', methods=['POST'])
@@ -146,9 +213,9 @@ def transcribe():
             current_status["bytes_received"] = file_size
             current_status["file_size_bytes"] = file_size
 
-        # Track processing start
+        # Track processing start (set to 1, not increment, to avoid counter drift)
         with metrics_lock:
-            metrics["currently_processing"] += 1
+            metrics["currently_processing"] = 1
 
         # Status callback for stage updates
         def on_stage_change(stage: str):
@@ -168,13 +235,14 @@ def transcribe():
 
         # Update metrics on success
         with metrics_lock:
-            metrics["currently_processing"] -= 1
+            metrics["currently_processing"] = 0
             metrics["transcriptions_total"] += 1
             metrics["audio_seconds_total"] += result.get("duration", 0)
             metrics["processing_seconds_total"] += result.get("processing_time", 0)
             metrics["last_duration_seconds"] = result.get("duration", 0)
             metrics["last_processing_seconds"] = result.get("processing_time", 0)
             metrics["last_realtime_factor"] = result.get("realtime_factor", 0)
+            save_metrics()  # Persist counters
 
         # Update status: idle with last completed info
         with status_lock:
@@ -195,8 +263,12 @@ def transcribe():
     except Exception as e:
         logger.error(f"Transcription failed: {e}", exc_info=True)
         with metrics_lock:
-            metrics["currently_processing"] -= 1
+            metrics["currently_processing"] = 0
             metrics["transcriptions_failed"] += 1
+            save_metrics()  # Persist counters
+
+        # Log error details for Loki
+        log_error(file.filename if file else "unknown", str(e))
 
         # Update status: error
         with status_lock:
@@ -259,6 +331,23 @@ def prometheus_metrics():
     """Prometheus metrics endpoint - counter metrics only (no GPU/CUDA calls)"""
     info = get_system_info()
 
+    # Get current stage and upload info
+    with status_lock:
+        state = current_status.get("state", "idle")
+        stage = current_status.get("stage")
+        upload_bytes_received = current_status.get("bytes_received") or 0
+        upload_bytes_total = current_status.get("bytes_total") or 0
+        current_file_bytes = current_status.get("file_size_bytes") or 0
+
+    # Stage: 0=idle, 1=receiving, 2=loading, 3=transcribing, 4=aligning, 5=diarizing
+    if state == "receiving":
+        stage_num = 1
+    elif state == "processing":
+        stage_map = {"loading": 2, "transcribing": 3, "aligning": 4, "diarizing": 5}
+        stage_num = stage_map.get(stage, 2)
+    else:
+        stage_num = 0  # idle
+
     with metrics_lock:
         uptime = time.time() - metrics["start_time"]
 
@@ -290,6 +379,22 @@ def prometheus_metrics():
             "# HELP whisper_currently_processing Number of files currently being processed",
             "# TYPE whisper_currently_processing gauge",
             f"whisper_currently_processing {metrics['currently_processing']}",
+            "",
+            "# HELP whisper_current_stage Current stage (0=idle,1=receiving,2=loading,3=transcribing,4=aligning,5=diarizing)",
+            "# TYPE whisper_current_stage gauge",
+            f"whisper_current_stage {stage_num}",
+            "",
+            "# HELP whisper_upload_bytes_received Bytes received during current upload",
+            "# TYPE whisper_upload_bytes_received gauge",
+            f"whisper_upload_bytes_received {upload_bytes_received}",
+            "",
+            "# HELP whisper_upload_bytes_total Total bytes expected for current upload",
+            "# TYPE whisper_upload_bytes_total gauge",
+            f"whisper_upload_bytes_total {upload_bytes_total}",
+            "",
+            "# HELP whisper_current_file_bytes Size of file currently being processed",
+            "# TYPE whisper_current_file_bytes gauge",
+            f"whisper_current_file_bytes {current_file_bytes}",
             "",
             "# HELP whisper_last_realtime_factor Realtime factor of last transcription",
             "# TYPE whisper_last_realtime_factor gauge",

@@ -15,6 +15,7 @@ services:
       - TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=true  # Fix PyTorch 2.6+ weights_only issue
     volumes:
       - whisper-logs:/var/log/whisper
+      - whisper-data:/data  # Persistent metrics and error logs
       - ./server.py:/app/server.py:ro
       - ./transcribe.py:/app/transcribe.py:ro
     logging:
@@ -44,6 +45,7 @@ services:
 
 volumes:
   whisper-logs:
+  whisper-data:  # Persistent metrics and error logs
   promtail-positions:
 
 # NOTE: For Windows host metrics, install windows_exporter separately:

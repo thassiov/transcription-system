@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 MODEL_SIZE = "small"  # Options: tiny, base, small, medium
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 COMPUTE_TYPE = "float16" if DEVICE == "cuda" else "int8"
-BATCH_SIZE = 8  # Reduce if OOM errors occur
+BATCH_SIZE = 4  # Reduced from 8 for GTX 1650 4GB - prevents OOM on long files
 
 # HuggingFace token for speaker diarization (pyannote)
 # Get your token at: https://huggingface.co/settings/tokens

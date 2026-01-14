@@ -12,12 +12,16 @@ from typing import Optional
 from dataclasses import dataclass, asdict
 from flask import Flask, render_template_string, jsonify, request
 import yaml
+import requests
 
 app = Flask(__name__)
 app.config['MAX_CONTENT_LENGTH'] = 10 * 1024 * 1024 * 1024  # 10GB max upload
 
 # Upload directory (separate volume with write permissions)
 UPLOAD_DIR = Path(os.environ.get('UPLOAD_DIR', '/uploads'))
+
+# Whisper server URL (set by orchestrator at startup)
+WHISPER_SERVER_URL = os.environ.get('WHISPER_SERVER_URL', 'http://gaming-pc.grid.local:9000')
 
 # Shared state (updated by orchestrator)
 class DashboardState:
@@ -116,9 +120,9 @@ def scan_directory_status(config: dict) -> dict:
                     file_info["estimated_duration"] = get_file_duration_estimate(file_path)
                     pending.append(file_info)
     
-    # Sort by date
-    pending.sort(key=lambda x: x.get("modified", ""), reverse=True)
-    completed.sort(key=lambda x: x.get("completed_at", ""), reverse=True)
+    # Sort by date (handle None values)
+    pending.sort(key=lambda x: x.get("modified") or "", reverse=True)
+    completed.sort(key=lambda x: x.get("completed_at") or "", reverse=True)
     
     return {
         "pending": pending,
@@ -651,9 +655,18 @@ DASHBOARD_HTML = """
                 currentCard.style.display = 'block';
                 idleCard.style.display = 'none';
                 document.getElementById('current-file').textContent = data.current_file;
-                document.getElementById('current-meta').textContent = `Duration: ${formatDuration(data.current_duration)}`;
-                document.getElementById('current-progress').style.width = `${data.current_progress || 0}%`;
-                document.getElementById('current-elapsed').textContent = `${data.current_progress || 0}% complete`;
+
+                // Show stage info (transcribing, aligning, diarizing)
+                const stage = data.whisper_stage || data.whisper_state || 'processing';
+                const stageDisplay = stage.charAt(0).toUpperCase() + stage.slice(1);
+                document.getElementById('current-meta').textContent = `Stage: ${stageDisplay}`;
+
+                // Progress bar - use stage-based progress since we can't get real %
+                const stageProgress = {
+                    'loading': 5, 'transcribing': 30, 'aligning': 70, 'diarizing': 90
+                }[stage] || 50;
+                document.getElementById('current-progress').style.width = `${stageProgress}%`;
+                document.getElementById('current-elapsed').textContent = `${stageDisplay}...`;
             } else {
                 currentCard.style.display = 'none';
                 idleCard.style.display = 'block';
@@ -831,8 +844,22 @@ def dashboard():
 
 @app.route('/api/status')
 def api_status():
-    """Get current status as JSON"""
-    return jsonify(state.get())
+    """Get current status as JSON, enriched with real-time whisper server status"""
+    current_state = state.get()
+
+    # Fetch real-time status from whisper server
+    try:
+        resp = requests.get(f"{WHISPER_SERVER_URL}/status", timeout=2)
+        if resp.status_code == 200:
+            whisper_status = resp.json()
+            current_state["whisper_state"] = whisper_status.get("state")
+            current_state["whisper_stage"] = whisper_status.get("stage")
+            if whisper_status.get("state") == "processing":
+                current_state["current_file"] = whisper_status.get("file")
+    except:
+        pass  # Keep existing state if whisper server unreachable
+
+    return jsonify(current_state)
 
 
 @app.route('/api/health')
@@ -898,7 +925,10 @@ def prometheus_metrics():
     from flask import Response
 
     current = state.get()
-    pending_count = len(current.get("pending_files", []))
+    pending_files = current.get("pending_files", [])
+    pending_count = len(pending_files)
+    # Calculate total queue size in bytes (size_mb * 1024 * 1024)
+    queue_bytes_total = sum(f.get('size_mb', 0) * 1024 * 1024 for f in pending_files)
 
     with metrics_lock:
         lines = [
@@ -909,6 +939,10 @@ def prometheus_metrics():
             "# HELP orchestrator_files_queued Current queue depth",
             "# TYPE orchestrator_files_queued gauge",
             f"orchestrator_files_queued {pending_count}",
+            "",
+            "# HELP orchestrator_queue_bytes_total Total size of queued files in bytes",
+            "# TYPE orchestrator_queue_bytes_total gauge",
+            f"orchestrator_queue_bytes_total {int(queue_bytes_total)}",
             "",
             "# HELP orchestrator_files_sent_total Files sent to whisper server",
             "# TYPE orchestrator_files_sent_total counter",
