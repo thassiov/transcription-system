@@ -1,0 +1,17 @@
+# Prometheus scrape jobs for transcription system
+# Add these to your prometheus.yml under scrape_configs:
+
+- job_name: gaming-pc
+  static_configs:
+    - targets:
+      - gaming-pc.grid.local:9182
+
+- job_name: whisper-server
+  static_configs:
+    - targets:
+      - gaming-pc.grid.local:9000
+
+- job_name: transcription-orchestrator
+  static_configs:
+    - targets:
+      - 10.0.0.36:8080
