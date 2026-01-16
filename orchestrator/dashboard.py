@@ -5,6 +5,7 @@ Web UI to monitor transcription queue and progress
 
 import os
 import json
+import subprocess
 import threading
 from pathlib import Path
 from datetime import datetime, timedelta
@@ -15,6 +16,66 @@ import yaml
 import requests
 
 app = Flask(__name__)
+
+# Duration cache - stores ffprobe results to avoid re-scanning
+DURATION_CACHE_FILE = Path(os.environ.get('DURATION_CACHE', '/data/duration_cache.json'))
+_duration_cache = {}
+_duration_cache_lock = threading.Lock()
+
+
+def _load_duration_cache():
+    """Load duration cache from disk"""
+    global _duration_cache
+    try:
+        if DURATION_CACHE_FILE.exists():
+            with open(DURATION_CACHE_FILE, 'r') as f:
+                _duration_cache = json.load(f)
+    except Exception:
+        _duration_cache = {}
+
+
+def _save_duration_cache():
+    """Save duration cache to disk"""
+    try:
+        DURATION_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with open(DURATION_CACHE_FILE, 'w') as f:
+            json.dump(_duration_cache, f)
+    except Exception:
+        pass
+
+
+def get_file_duration_ffprobe(file_path: Path) -> Optional[float]:
+    """Get exact file duration using ffprobe with caching"""
+    global _duration_cache
+
+    path_str = str(file_path)
+
+    with _duration_cache_lock:
+        # Check cache first
+        if path_str in _duration_cache:
+            return _duration_cache[path_str]
+
+    # Run ffprobe
+    try:
+        result = subprocess.run(
+            ['ffprobe', '-v', 'quiet', '-show_entries', 'format=duration',
+             '-of', 'default=noprint_wrappers=1:nokey=1', str(file_path)],
+            capture_output=True, text=True, timeout=30
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            duration = float(result.stdout.strip())
+            with _duration_cache_lock:
+                _duration_cache[path_str] = duration
+                _save_duration_cache()
+            return duration
+    except Exception:
+        pass
+
+    return None
+
+
+# Load cache on startup
+_load_duration_cache()
 app.config['MAX_CONTENT_LENGTH'] = 10 * 1024 * 1024 * 1024  # 10GB max upload
 
 # Upload directory (separate volume with write permissions)
@@ -77,6 +138,14 @@ def get_file_duration_estimate(file_path: Path) -> Optional[float]:
         return None
 
 
+def get_file_duration(file_path: Path) -> Optional[float]:
+    """Get file duration - tries ffprobe first, falls back to estimate"""
+    duration = get_file_duration_ffprobe(file_path)
+    if duration is not None:
+        return duration
+    return get_file_duration_estimate(file_path)
+
+
 def scan_directory_status(config: dict) -> dict:
     """Scan directories and return current status"""
     watch_config = config.get("watch", {})
@@ -116,8 +185,8 @@ def scan_directory_status(config: dict) -> dict:
                         pass
                     completed.append(file_info)
                 else:
-                    # Estimate duration from file size
-                    file_info["estimated_duration"] = get_file_duration_estimate(file_path)
+                    # Get duration via ffprobe (cached) or estimate
+                    file_info["duration"] = get_file_duration(file_path)
                     pending.append(file_info)
     
     # Sort by date (handle None values)
@@ -929,6 +998,8 @@ def prometheus_metrics():
     pending_count = len(pending_files)
     # Calculate total queue size in bytes (size_mb * 1024 * 1024)
     queue_bytes_total = sum(f.get('size_mb', 0) * 1024 * 1024 for f in pending_files)
+    # Calculate total queue duration in seconds
+    queue_duration_total = sum(f.get('duration', 0) or 0 for f in pending_files)
 
     with metrics_lock:
         lines = [
@@ -943,6 +1014,10 @@ def prometheus_metrics():
             "# HELP orchestrator_queue_bytes_total Total size of queued files in bytes",
             "# TYPE orchestrator_queue_bytes_total gauge",
             f"orchestrator_queue_bytes_total {int(queue_bytes_total)}",
+            "",
+            "# HELP orchestrator_queue_duration_seconds Total duration of queued files in seconds",
+            "# TYPE orchestrator_queue_duration_seconds gauge",
+            f"orchestrator_queue_duration_seconds {queue_duration_total:.2f}",
             "",
             "# HELP orchestrator_files_sent_total Files sent to whisper server",
             "# TYPE orchestrator_files_sent_total counter",
@@ -967,6 +1042,10 @@ def prometheus_metrics():
             "# HELP orchestrator_currently_processing Is orchestrator currently processing a file",
             "# TYPE orchestrator_currently_processing gauge",
             f"orchestrator_currently_processing {1 if current.get('current_file') else 0}",
+            "",
+            "# HELP orchestrator_current_duration_seconds Duration of current file in seconds",
+            "# TYPE orchestrator_current_duration_seconds gauge",
+            f"orchestrator_current_duration_seconds {current.get('current_duration', 0):.2f}",
             "",
         ]
 

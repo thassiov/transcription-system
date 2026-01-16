@@ -43,19 +43,37 @@ def get_hf_token():
 
 def get_system_info() -> dict:
     """Get system information for health check"""
+    import subprocess
+
     info = {
         "model": MODEL_SIZE,
         "device": DEVICE,
         "compute_type": COMPUTE_TYPE,
     }
-    
+
     if torch.cuda.is_available():
         info["gpu"] = torch.cuda.get_device_name(0)
-        info["vram_total"] = f"{torch.cuda.get_device_properties(0).total_memory / 1024**3:.1f}GB"
-        info["vram_free"] = f"{(torch.cuda.get_device_properties(0).total_memory - torch.cuda.memory_allocated()) / 1024**3:.1f}GB"
-    
+        # Use nvidia-smi for accurate VRAM readings (torch.cuda.memory_allocated only shows PyTorch tensors)
+        try:
+            result = subprocess.run(
+                ['nvidia-smi', '--query-gpu=memory.total,memory.free', '--format=csv,noheader,nounits'],
+                capture_output=True, text=True, timeout=5
+            )
+            if result.returncode == 0:
+                total_mb, free_mb = map(int, result.stdout.strip().split(', '))
+                info["vram_total"] = f"{total_mb / 1024:.1f}GB"
+                info["vram_free"] = f"{free_mb / 1024:.1f}GB"
+            else:
+                # Fallback to PyTorch (less accurate)
+                info["vram_total"] = f"{torch.cuda.get_device_properties(0).total_memory / 1024**3:.1f}GB"
+                info["vram_free"] = f"{(torch.cuda.get_device_properties(0).total_memory - torch.cuda.memory_allocated()) / 1024**3:.1f}GB"
+        except Exception:
+            # Fallback to PyTorch
+            info["vram_total"] = f"{torch.cuda.get_device_properties(0).total_memory / 1024**3:.1f}GB"
+            info["vram_free"] = f"{(torch.cuda.get_device_properties(0).total_memory - torch.cuda.memory_allocated()) / 1024**3:.1f}GB"
+
     info["diarization_available"] = get_hf_token() is not None
-    
+
     return info
 
 
