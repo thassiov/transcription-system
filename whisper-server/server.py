@@ -409,6 +409,27 @@ def prometheus_metrics():
             "",
         ]
 
+    # Add VRAM metrics if available (from get_system_info)
+    vram_total = info.get("vram_total", "").replace("GB", "")
+    vram_free = info.get("vram_free", "").replace("GB", "")
+    if vram_total and vram_free:
+        try:
+            vram_total_gb = float(vram_total)
+            vram_free_gb = float(vram_free)
+            vram_used_gb = vram_total_gb - vram_free_gb
+            lines.extend([
+                "# HELP whisper_vram_total_bytes Total GPU VRAM in bytes",
+                "# TYPE whisper_vram_total_bytes gauge",
+                f"whisper_vram_total_bytes {vram_total_gb * 1024**3:.0f}",
+                "",
+                "# HELP whisper_vram_used_bytes GPU VRAM currently used in bytes",
+                "# TYPE whisper_vram_used_bytes gauge",
+                f"whisper_vram_used_bytes {vram_used_gb * 1024**3:.0f}",
+                "",
+            ])
+        except ValueError:
+            pass  # Skip if parsing fails
+
     return Response("\n".join(lines) + "\n", mimetype="text/plain")
 
 
