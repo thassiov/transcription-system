@@ -21,6 +21,10 @@ DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 COMPUTE_TYPE = "float16" if DEVICE == "cuda" else "int8"
 BATCH_SIZE = 4  # Reduced from 8 for GTX 1650 4GB - prevents OOM on long files
 
+# Aggressive memory management - clear all models after each transcription
+# Trade-off: ~30s reload time per file, but prevents VRAM fragmentation OOM
+AGGRESSIVE_MEMORY_CLEANUP = True
+
 # HuggingFace token for speaker diarization (pyannote)
 # Get your token at: https://huggingface.co/settings/tokens
 # Then accept terms at: https://huggingface.co/pyannote/speaker-diarization-3.1
@@ -236,29 +240,46 @@ def transcribe_audio(
     
     logger.info(f"Transcription complete in {processing_time:.1f}s (RTF: {response['realtime_factor']:.1f}x)")
 
-    # Clear diarization model after each run to free VRAM (it's large)
-    # Whisper model stays cached for faster subsequent runs
-    global _diarize_model
-    if _diarize_model is not None:
-        del _diarize_model
-        _diarize_model = None
-        gc.collect()
-        if DEVICE == "cuda":
-            torch.cuda.empty_cache()
-        logger.info("Diarization model unloaded to free VRAM")
+    # Memory cleanup after each transcription
+    if AGGRESSIVE_MEMORY_CLEANUP:
+        # Clear ALL models to prevent VRAM fragmentation over many files
+        clear_gpu_memory()
+    else:
+        # Original behavior: only clear diarization model
+        global _diarize_model
+        if _diarize_model is not None:
+            del _diarize_model
+            _diarize_model = None
+            gc.collect()
+            if DEVICE == "cuda":
+                torch.cuda.empty_cache()
+            logger.info("Diarization model unloaded to free VRAM")
 
     return response
 
 
 def clear_gpu_memory():
-    """Clear GPU memory (useful between large files)"""
+    """Clear ALL GPU memory - unloads all models to prevent VRAM fragmentation"""
     global _model, _diarize_model
-    
+
+    vram_before = None
+    if torch.cuda.is_available():
+        vram_before = torch.cuda.memory_allocated() / 1024**3
+
     _model = None
     _diarize_model = None
-    
+
     gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
-    
-    logger.info("GPU memory cleared")
+        torch.cuda.reset_peak_memory_stats()
+        vram_after = torch.cuda.memory_allocated() / 1024**3
+        logger.info(f"GPU memory cleared: {vram_before:.2f}GB -> {vram_after:.2f}GB")
+    else:
+        logger.info("GPU memory cleared")
+
+
+def is_oom_error(exception: Exception) -> bool:
+    """Check if an exception is a CUDA out-of-memory error"""
+    error_str = str(exception).lower()
+    return any(x in error_str for x in ["out of memory", "cuda", "oom", "allocate"])

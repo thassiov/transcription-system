@@ -18,7 +18,6 @@ from pathlib import Path
 from flask import Flask, request, jsonify, Response
 from flask_cors import CORS
 from transcribe import transcribe_audio, get_system_info
-# Note: torch is imported in transcribe.py, not needed here since GPU metrics removed
 
 # Status state - tracks current processing state
 status_lock = threading.Lock()
