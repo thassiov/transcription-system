@@ -1,0 +1,125 @@
+# Transcription Worker Stack (v3)
+#
+# Three-container microservices architecture:
+# - worker: Coordination layer (receives requests, orchestrates pipeline)
+# - speaches: Speech-to-text (faster-whisper, OpenAI-compatible API)
+# - pyannote: Speaker diarization
+#
+# GPU sharing: Speaches and Pyannote both need GPU access.
+# With GTX 1650 (4GB VRAM), they run sequentially (worker coordinates).
+#
+# Usage:
+#   docker-compose up -d
+#
+# Environment:
+#   HF_TOKEN - HuggingFace token for pyannote models (required)
+
+version: '3.8'
+
+services:
+  # -------------------------------------------------------------------------
+  # Worker Coordinator
+  # -------------------------------------------------------------------------
+  # Receives transcription requests from orchestrator, coordinates the
+  # pipeline by calling Speaches and Pyannote, merges results.
+  # -------------------------------------------------------------------------
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: transcription-worker
+    ports:
+      - "9000:9000"
+    environment:
+      - SPEACHES_URL=http://speaches:8000
+      - PYANNOTE_URL=http://pyannote:5000
+      - PORT=9000
+    volumes:
+      - worker_data:/data
+    depends_on:
+      - speaches
+      - pyannote
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # -------------------------------------------------------------------------
+  # Speaches (Speech-to-Text)
+  # -------------------------------------------------------------------------
+  # OpenAI-compatible Whisper API using faster-whisper.
+  # Provides streaming transcription with word-level timestamps.
+  # -------------------------------------------------------------------------
+  speaches:
+    image: ghcr.io/speaches-ai/speaches:latest-cuda
+    container_name: speaches
+    environment:
+      # Use smaller model for GTX 1650 (4GB VRAM)
+      - WHISPER__MODEL=Systran/faster-whisper-small
+      - WHISPER__DEVICE=cuda
+      - WHISPER__COMPUTE_TYPE=float16
+      # Alternative models:
+      # - Systran/faster-whisper-medium (better quality, more VRAM)
+      # - Systran/faster-whisper-large-v3 (best quality, needs 6GB+)
+    volumes:
+      - hf_cache:/home/ubuntu/.cache/huggingface/hub
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s  # Model loading takes time
+
+  # -------------------------------------------------------------------------
+  # Pyannote (Speaker Diarization)
+  # -------------------------------------------------------------------------
+  # Speaker diarization using pyannote.audio.
+  # Identifies "who spoke when" in the audio.
+  # -------------------------------------------------------------------------
+  pyannote:
+    build:
+      context: ../pyannote-server
+      dockerfile: Dockerfile
+    container_name: pyannote
+    environment:
+      - HF_TOKEN=${HF_TOKEN}
+      - DEVICE=cuda
+      - PORT=5000
+      # Use community model (smaller, faster)
+      # Alternative: pyannote/speaker-diarization-3.1 (better quality)
+      - DIARIZATION_MODEL=pyannote/speaker-diarization-3.1
+    volumes:
+      - hf_cache:/root/.cache/huggingface
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s  # Model loading takes time
+
+volumes:
+  # Persistent storage for metrics
+  worker_data:
+  
+  # Shared HuggingFace model cache
+  # Both services download models here, avoiding duplicate downloads
+  hf_cache:

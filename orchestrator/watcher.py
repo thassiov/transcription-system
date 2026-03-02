@@ -30,6 +30,7 @@ from typing import Any, Optional, Set
 
 import yaml
 
+from audio import prepare_audio_for_transcription
 from client import WhisperClient
 from dashboard import metrics, metrics_lock, run_dashboard, scan_directory_status, update_state
 from formatter import save_all_formats
@@ -343,6 +344,8 @@ class TranscriptionOrchestrator:
     def _process_http(self, file_path: Path) -> bool:
         """Process file via HTTP API (synchronous)."""
         key = str(file_path)
+        audio_path: Optional[Path] = None
+        audio_is_temp = False
 
         # Mark as in-flight immediately to prevent duplicate submissions (M15).
         with self._in_flight_lock:
@@ -385,15 +388,31 @@ class TranscriptionOrchestrator:
             if language == "auto":
                 language = None
 
+            # v3: Extract audio before sending to worker
+            # This reduces upload size significantly for video files
+            self.job_manager.update_stage(job_id, "extracting")
+            update_state(whisper_stage="extracting")
+            
+            audio_path, audio_is_temp = prepare_audio_for_transcription(file_path)
+            audio_size = audio_path.stat().st_size
+            
+            if audio_is_temp:
+                logger.info(
+                    "Extracted audio: %s -> %s (%.1f MB -> %.1f MB, %.1fx smaller)",
+                    file_path.name, audio_path.name,
+                    file_size / 1_048_576, audio_size / 1_048_576,
+                    file_size / audio_size if audio_size > 0 else 0,
+                )
+
             with metrics_lock:
                 metrics["files_sent_total"] += 1
-                metrics["bytes_sent_total"] += file_size
+                metrics["bytes_sent_total"] += audio_size  # Track actual bytes sent
 
             # Update job stage to "transcribing" before calling the worker
             self.job_manager.update_stage(job_id, "transcribing")
             
             result = self.client.transcribe(
-                str(file_path),
+                str(audio_path),  # Send extracted audio, not original file
                 diarize=diarize,
                 language=language,
                 progress_callback=on_upload_progress,
@@ -458,6 +477,14 @@ class TranscriptionOrchestrator:
             return False
 
         finally:
+            # Clean up temp audio file if we created one
+            if audio_is_temp and audio_path and audio_path.exists():
+                try:
+                    audio_path.unlink()
+                    logger.debug("Cleaned up temp audio: %s", audio_path)
+                except OSError as exc:
+                    logger.warning("Failed to clean up temp audio %s: %s", audio_path, exc)
+            
             with self._in_flight_lock:
                 self._in_flight.discard(key)
             self.current_file = None
