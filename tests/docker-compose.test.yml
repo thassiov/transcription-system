@@ -1,18 +1,24 @@
 # Integration test stack
 #
-# Full stack with mock services for testing orchestrator <-> worker communication
-# without requiring actual GPU inference.
+# Full end-to-end stack with mock services for testing the complete pipeline:
+#   Test drops file -> Orchestrator -> Worker -> Mock Services -> Output
 #
 # Usage:
-#   docker compose -f tests/docker-compose.test.yml up -d
-#   pytest tests/test_integration.py
-#   docker compose -f tests/docker-compose.test.yml down
+#   cd transcription-system
+#   docker compose -f tests/docker-compose.test.yml up -d --build
+#   pytest tests/test_e2e.py -v
+#   docker compose -f tests/docker-compose.test.yml down -v
 #
 # Services:
-#   - postgres:        PostgreSQL database on port 5433
-#   - mock-speaches:   Mock transcription service on port 8100
-#   - mock-pyannote:   Mock diarization service on port 5100
-#   - worker:          Transcription worker on port 9100
+#   - postgres:        PostgreSQL database (internal port 5432, exposed 5433)
+#   - mock-speaches:   Mock transcription service (internal 8000, exposed 8100)
+#   - mock-pyannote:   Mock diarization service (internal 5000, exposed 5100)
+#   - worker:          Transcription worker (internal 9000, exposed 9100)
+#   - orchestrator:    File watcher + job manager (dashboard on 8180)
+#
+# Volumes:
+#   - ./test-watch:    Drop files here for orchestrator to pick up
+#   - ./test-output:   Orchestrator writes transcription results here
 
 services:
   # PostgreSQL for job tracking
@@ -41,7 +47,7 @@ services:
     container_name: test-mock-speaches
     environment:
       PORT: "8000"
-      PROCESSING_DELAY: "0.5"  # Fast for testing
+      PROCESSING_DELAY: "0.5"
       FAIL_RATE: "0.0"
     ports:
       - "8100:8000"
@@ -59,7 +65,7 @@ services:
     container_name: test-mock-pyannote
     environment:
       PORT: "5000"
-      PROCESSING_DELAY: "0.5"  # Fast for testing
+      PROCESSING_DELAY: "0.5"
       FAIL_RATE: "0.0"
     ports:
       - "5100:5000"
@@ -91,6 +97,38 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+
+  # Orchestrator (file watcher + job manager)
+  orchestrator:
+    build:
+      context: ..
+      dockerfile: tests/Dockerfile.orchestrator
+    container_name: test-orchestrator
+    environment:
+      ORCHESTRATOR_CONFIG: /config/test-config.yaml
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: transcription
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: test
+      PYTHONUNBUFFERED: "1"
+    ports:
+      - "8180:8080"  # Dashboard
+    volumes:
+      - ./config:/config:ro
+      - ./test-watch:/watch
+      - ./test-output:/output
+    depends_on:
+      postgres:
+        condition: service_healthy
+      worker:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/api/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
 
 volumes:
   test-pg-data:

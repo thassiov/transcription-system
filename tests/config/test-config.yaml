@@ -1,0 +1,49 @@
+# Orchestrator configuration for integration testing
+# Used by docker-compose.test.yml
+
+whisper_server:
+  url: "http://worker:9000"
+  timeout: 60
+  retry_attempts: 2
+  retry_delay: 5
+
+watch:
+  directories:
+    - /watch
+  extensions:
+    - .mp3
+    - .wav
+    - .flac
+    - .m4a
+    - .mp4
+    - .mkv
+    - .webm
+  poll_interval: 2
+  stability_seconds: 2
+  recursive: true
+
+output:
+  directory: /output
+  formats:
+    - json
+    - txt
+    - srt
+
+transcription:
+  diarize: true
+  language: auto
+  mode: batch
+
+database:
+  host: postgres
+  port: 5432
+  name: transcription
+  user: postgres
+  password: test
+
+logging:
+  level: INFO
+
+dashboard:
+  enabled: true
+  port: 8080
