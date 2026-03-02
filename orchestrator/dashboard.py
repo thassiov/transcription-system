@@ -1045,7 +1045,7 @@ def prometheus_metrics():
             "",
             "# HELP orchestrator_current_duration_seconds Duration of current file in seconds",
             "# TYPE orchestrator_current_duration_seconds gauge",
-            f"orchestrator_current_duration_seconds {current.get('current_duration', 0):.2f}",
+            f"orchestrator_current_duration_seconds {current.get('current_duration') or 0:.2f}",
             "",
         ]
 

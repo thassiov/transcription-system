@@ -1,0 +1,51 @@
+# Whisper Server - GPU Docker Image (Optimized)
+# Uses official PyTorch image to avoid large downloads
+
+FROM pytorch/pytorch:2.5.1-cuda11.8-cudnn9-runtime
+
+LABEL maintainer="transcription-system"
+LABEL description="WhisperX transcription server with GPU support"
+
+# Prevent interactive prompts
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Install system dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg \
+    git \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Install WhisperX and application dependencies
+# PyTorch is already included in the base image
+RUN pip install --no-cache-dir \
+    omegaconf \
+    whisperx \
+    flask \
+    flask-cors \
+    python-dotenv
+
+# Copy application files
+COPY server.py transcribe.py ./
+
+# Create non-root user with home directory for HuggingFace cache
+RUN useradd --create-home --shell /bin/false appuser \
+    && mkdir -p /app/temp \
+    && chown -R appuser:appuser /app
+
+# HuggingFace config - cache directory and token
+ENV HF_HOME=/home/appuser/.cache/huggingface
+ENV HF_TOKEN=""
+
+# Expose port
+EXPOSE 9000
+
+USER appuser
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
+    CMD curl -f http://localhost:9000/health || exit 1
+
+CMD ["python", "server.py"]
