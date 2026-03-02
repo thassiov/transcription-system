@@ -16,6 +16,7 @@ services:
       - uploads:/uploads      # Web UI uploads
     environment:
       - ORCHESTRATOR_CONFIG=/config/config.yaml
+      - DATABASE_URL=${DATABASE_URL:-postgresql://transcription:@postgres.grid.local:5432/transcription}
     # M13: RAM limit — WhisperX small on a 3-hour file can spike several GB.
     # Without this, Docker silently kills the container on Windows OOM with no log.
     deploy:
@@ -29,6 +30,41 @@ services:
         max-file: "3"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8080/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # v2: Flower - Celery monitoring UI
+  # Access at http://localhost:5555
+  # Prometheus metrics at http://localhost:5555/metrics
+  flower:
+    image: mher/flower:2.0
+    container_name: transcription-flower
+    restart: unless-stopped
+    ports:
+      - "5555:5555"
+    environment:
+      # Celery broker URL (SQLAlchemy format for PostgreSQL)
+      - CELERY_BROKER_URL=${CELERY_BROKER_URL:-sqla+postgresql://transcription:@postgres.grid.local:5432/transcription}
+      # Optional basic auth (uncomment to enable)
+      # - FLOWER_BASIC_AUTH=admin:password
+    command:
+      - celery
+      - --broker=${CELERY_BROKER_URL:-sqla+postgresql://transcription:@postgres.grid.local:5432/transcription}
+      - flower
+      - --port=5555
+      - --persistent=True
+      - --db=/data/flower.db
+    volumes:
+      - flower-data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5555/healthcheck"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -64,4 +100,5 @@ services:
 volumes:
   uploads:
   promtail-positions:
+  flower-data:
   # m10: removed whisper-logs volume — nothing writes to /var/log/whisper
