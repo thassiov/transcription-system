@@ -35,6 +35,13 @@ from dashboard import metrics, metrics_lock, run_dashboard, scan_directory_statu
 from formatter import save_all_formats
 from jobs import JobManager
 
+# v2: Optional Celery dispatcher
+try:
+    from celery_client import CeleryDispatcher
+    _celery_dispatcher = CeleryDispatcher()
+except ImportError:
+    _celery_dispatcher = None
+
 # ---------------------------------------------------------------------------
 # Logging — structured JSON for Loki
 # ---------------------------------------------------------------------------
@@ -82,6 +89,18 @@ class TranscriptionOrchestrator:
         
         # v2: Job manager for PostgreSQL-backed job tracking
         self.job_manager = JobManager(self.config)
+        
+        # v2: Celery dispatcher for async job dispatch (optional)
+        # If enabled and available, jobs are dispatched via Celery instead of HTTP
+        self._use_celery = (
+            self.config.get("celery", {}).get("enabled", False)
+            and _celery_dispatcher is not None
+            and _celery_dispatcher.available
+        )
+        if self._use_celery:
+            logger.info("Celery dispatch enabled")
+        else:
+            logger.info("Using HTTP dispatch (Celery disabled or unavailable)")
 
         # Files that have been successfully processed (or permanently failed).
         # Still used for marker file tracking alongside database.
@@ -276,6 +295,53 @@ class TranscriptionOrchestrator:
     # ------------------------------------------------------------------
 
     def process_file(self, file_path: Path) -> bool:
+        """
+        Process a file for transcription.
+        
+        If Celery is enabled, dispatches to the worker queue and returns immediately.
+        Otherwise, uses HTTP API and waits for completion.
+        """
+        if self._use_celery:
+            return self._dispatch_celery(file_path)
+        else:
+            return self._process_http(file_path)
+    
+    def _dispatch_celery(self, file_path: Path) -> bool:
+        """Dispatch job via Celery (async, returns immediately)."""
+        key = str(file_path)
+        
+        # v2: Create job in database
+        job_id = self.job_manager.create_job(
+            str(file_path),
+            options=self.config.get("transcription", {}),
+        )
+        
+        if job_id is None:
+            logger.info("Skipping %s (duplicate or job creation failed)", file_path.name)
+            return False
+        
+        # Dispatch to Celery
+        task_id = _celery_dispatcher.dispatch_job(
+            job_id=job_id,
+            file_path=str(file_path),
+            options=self.config.get("transcription", {}),
+        )
+        
+        if task_id:
+            logger.info(
+                "Dispatched job %s to Celery (task=%s): %s",
+                job_id[:8], task_id[:8], file_path.name
+            )
+            with metrics_lock:
+                metrics["files_sent_total"] += 1
+            return True
+        else:
+            logger.error("Failed to dispatch job %s to Celery", job_id[:8])
+            self.job_manager.fail_job(job_id, "Celery dispatch failed", retry=False)
+            return False
+    
+    def _process_http(self, file_path: Path) -> bool:
+        """Process file via HTTP API (synchronous)."""
         key = str(file_path)
 
         # Mark as in-flight immediately to prevent duplicate submissions (M15).

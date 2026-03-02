@@ -11,6 +11,13 @@ database:
   user: "transcription"
   # password: loaded from ~/.config/grid/credentials.env or POSTGRES_PASSWORD env var
 
+# v2: Celery settings (optional)
+# When enabled, jobs are dispatched to workers via Celery queue instead of HTTP
+# Workers must be running with: celery -A tasks worker --loglevel=info
+celery:
+  enabled: false  # Set to true to use Celery dispatch
+  # Note: broker/backend URL is derived from database settings above
+
 # Whisper Server (Gaming PC)
 whisper_server:
   url: "http://192.168.1.XXX:9000"  # <-- Change to your gaming PC IP
