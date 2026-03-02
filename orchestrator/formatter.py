@@ -1,233 +1,215 @@
 """
-Format transcription results into various output formats
+Format transcription results into various output formats.
+
+Fixes applied:
+- m5:  deterministic speaker list order (dict.fromkeys instead of set)
+- m17: skip SRT/VTT segments where end <= start (WhisperX alignment bug)
+- m18: to_txt() timestamps handle hour-long recordings correctly (HH:MM:SS)
 """
 
+from __future__ import annotations
+
 import json
-from pathlib import Path
-from typing import List, Dict, Any
 import logging
+from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
 
-def format_timestamp_srt(seconds: float) -> str:
-    """Convert seconds to SRT timestamp format (HH:MM:SS,mmm)"""
-    hours = int(seconds // 3600)
-    minutes = int((seconds % 3600) // 60)
-    secs = int(seconds % 60)
-    millis = int((seconds % 1) * 1000)
-    return f"{hours:02d}:{minutes:02d}:{secs:02d},{millis:03d}"
+# ---------------------------------------------------------------------------
+# Timestamp helpers
+# ---------------------------------------------------------------------------
 
 
-def format_timestamp_vtt(seconds: float) -> str:
-    """Convert seconds to VTT timestamp format (HH:MM:SS.mmm)"""
-    hours = int(seconds // 3600)
-    minutes = int((seconds % 3600) // 60)
-    secs = int(seconds % 60)
-    millis = int((seconds % 1) * 1000)
-    return f"{hours:02d}:{minutes:02d}:{secs:02d}.{millis:03d}"
+def _ts_srt(seconds: float) -> str:
+    """Format *seconds* as ``HH:MM:SS,mmm`` (SRT)."""
+    h = int(seconds // 3600)
+    m = int((seconds % 3600) // 60)
+    s = int(seconds % 60)
+    ms = int((seconds % 1) * 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def _ts_vtt(seconds: float) -> str:
+    """Format *seconds* as ``HH:MM:SS.mmm`` (WebVTT)."""
+    h = int(seconds // 3600)
+    m = int((seconds % 3600) // 60)
+    s = int(seconds % 60)
+    ms = int((seconds % 1) * 1000)
+    return f"{h:02d}:{m:02d}:{s:02d}.{ms:03d}"
+
+
+def _ts_txt(seconds: float) -> str:
+    """Format *seconds* as ``HH:MM:SS`` for plain-text output."""
+    h = int(seconds // 3600)
+    m = int((seconds % 3600) // 60)
+    s = int(seconds % 60)
+    if h > 0:
+        return f"{h:02d}:{m:02d}:{s:02d}"
+    return f"{m:02d}:{s:02d}"
+
+
+def _is_valid_segment(seg: dict[str, Any]) -> bool:
+    """Return False for segments with invalid / inverted timestamps."""
+    start = seg.get("start", 0)
+    end = seg.get("end", 0)
+    return end > start
+
+
+# ---------------------------------------------------------------------------
+# Format functions
+# ---------------------------------------------------------------------------
 
 
 def to_json(result: dict, pretty: bool = True) -> str:
-    """Convert result to JSON string"""
-    indent = 2 if pretty else None
-    return json.dumps(result, indent=indent, ensure_ascii=False)
+    return json.dumps(result, indent=2 if pretty else None, ensure_ascii=False)
 
 
 def to_srt(result: dict, include_speakers: bool = True) -> str:
-    """
-    Convert result to SRT subtitle format
-    
-    Format:
-    1
-    00:00:00,000 --> 00:00:04,500
-    [SPEAKER_01] Hello, how are you?
-    """
     segments = result.get("segments", [])
-    lines = []
-    
-    for i, seg in enumerate(segments, 1):
-        start = format_timestamp_srt(seg["start"])
-        end = format_timestamp_srt(seg["end"])
+    lines: list[str] = []
+    counter = 1
+
+    for seg in segments:
+        if not _is_valid_segment(seg):
+            logger.debug("Skipping invalid SRT segment [%.3f -> %.3f]", seg.get("start"), seg.get("end"))
+            continue
         text = seg["text"].strip()
-        
         if include_speakers and "speaker" in seg:
             text = f"[{seg['speaker']}] {text}"
-        
-        lines.append(f"{i}")
-        lines.append(f"{start} --> {end}")
-        lines.append(text)
-        lines.append("")  # Empty line between entries
-    
+        lines += [str(counter), f"{_ts_srt(seg['start'])} --> {_ts_srt(seg['end'])}", text, ""]
+        counter += 1
+
     return "\n".join(lines)
 
 
 def to_vtt(result: dict, include_speakers: bool = True) -> str:
-    """
-    Convert result to WebVTT subtitle format
-    
-    Format:
-    WEBVTT
-    
-    00:00:00.000 --> 00:00:04.500
-    <v SPEAKER_01>Hello, how are you?
-    """
     segments = result.get("segments", [])
-    lines = ["WEBVTT", ""]
-    
+    lines: list[str] = ["WEBVTT", ""]
+
     for seg in segments:
-        start = format_timestamp_vtt(seg["start"])
-        end = format_timestamp_vtt(seg["end"])
+        if not _is_valid_segment(seg):
+            continue
         text = seg["text"].strip()
-        
         if include_speakers and "speaker" in seg:
-            # VTT voice span format
             text = f"<v {seg['speaker']}>{text}"
-        
-        lines.append(f"{start} --> {end}")
-        lines.append(text)
-        lines.append("")
-    
+        lines += [f"{_ts_vtt(seg['start'])} --> {_ts_vtt(seg['end'])}", text, ""]
+
     return "\n".join(lines)
 
 
-def to_txt(result: dict, include_speakers: bool = True, include_timestamps: bool = False) -> str:
-    """
-    Convert result to plain text
-    
-    Format with speakers:
-    [SPEAKER_01] Hello, how are you?
-    [SPEAKER_02] I'm doing great, thanks!
-    
-    Format with timestamps:
-    [00:00:00] [SPEAKER_01] Hello, how are you?
-    """
+def to_txt(
+    result: dict,
+    include_speakers: bool = True,
+    include_timestamps: bool = False,
+) -> str:
     segments = result.get("segments", [])
-    lines = []
-    
-    # Add metadata header
-    lines.append(f"# Transcription")
-    lines.append(f"# Duration: {result.get('duration', 0):.1f}s")
-    lines.append(f"# Language: {result.get('language', 'unknown')}")
-    if result.get('speakers'):
+    lines: list[str] = [
+        "# Transcription",
+        f"# Duration: {result.get('duration', 0):.1f}s",
+        f"# Language: {result.get('language', 'unknown')}",
+    ]
+    if result.get("speakers"):
         lines.append(f"# Speakers: {', '.join(result['speakers'])}")
     lines.append("")
-    
-    current_speaker = None
-    
+
+    current_speaker: str | None = None
+
     for seg in segments:
+        if not _is_valid_segment(seg):
+            continue
+
         text = seg["text"].strip()
         speaker = seg.get("speaker")
-        
-        parts = []
-        
+        parts: list[str] = []
+
         if include_timestamps:
-            mins = int(seg["start"] // 60)
-            secs = int(seg["start"] % 60)
-            parts.append(f"[{mins:02d}:{secs:02d}]")
-        
+            parts.append(f"[{_ts_txt(seg['start'])}]")
+
         if include_speakers and speaker:
-            # Only show speaker when it changes
             if speaker != current_speaker:
                 parts.append(f"[{speaker}]")
                 current_speaker = speaker
-        
+
         parts.append(text)
         lines.append(" ".join(parts))
-    
+
     return "\n".join(lines)
 
 
 def to_markdown(result: dict) -> str:
-    """
-    Convert result to Markdown format with metadata
-    """
-    lines = []
-    
-    # Header
-    lines.append("# Transcription")
-    lines.append("")
-    
-    # Metadata table
-    lines.append("| Property | Value |")
-    lines.append("|----------|-------|")
-    lines.append(f"| Duration | {result.get('duration', 0):.1f} seconds |")
-    lines.append(f"| Language | {result.get('language', 'unknown')} |")
-    lines.append(f"| Speakers | {len(result.get('speakers', []))} |")
-    lines.append(f"| Processing Time | {result.get('processing_time', 0):.1f}s |")
-    lines.append("")
-    
-    # Speakers list
-    if result.get('speakers'):
-        lines.append("## Speakers")
-        for speaker in result['speakers']:
-            lines.append(f"- {speaker}")
+    lines: list[str] = [
+        "# Transcription",
+        "",
+        "| Property | Value |",
+        "|----------|-------|",
+        f"| Duration | {result.get('duration', 0):.1f} seconds |",
+        f"| Language | {result.get('language', 'unknown')} |",
+        f"| Speakers | {len(result.get('speakers', []))} |",
+        f"| Processing Time | {result.get('processing_time', 0):.1f}s |",
+        "",
+    ]
+
+    if result.get("speakers"):
+        lines += ["## Speakers", ""]
+        for spk in result["speakers"]:
+            lines.append(f"- {spk}")
         lines.append("")
-    
-    # Transcript
-    lines.append("## Transcript")
-    lines.append("")
-    
-    current_speaker = None
+
+    lines += ["## Transcript", ""]
+    current_speaker: str | None = None
+
     for seg in result.get("segments", []):
+        if not _is_valid_segment(seg):
+            continue
         speaker = seg.get("speaker")
         text = seg["text"].strip()
-        
         if speaker and speaker != current_speaker:
-            lines.append("")
-            lines.append(f"**{speaker}:**")
+            lines += ["", f"**{speaker}:**"]
             current_speaker = speaker
-        
-        timestamp = f"`{int(seg['start']//60):02d}:{int(seg['start']%60):02d}`"
-        lines.append(f"{timestamp} {text}")
-    
+        ts = _ts_txt(seg["start"])
+        lines.append(f"`{ts}` {text}")
+
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Dispatcher
+# ---------------------------------------------------------------------------
+
+_FORMAT_MAP: dict[str, tuple[Any, str]] = {
+    "json": (to_json, ".json"),
+    "srt":  (to_srt,  ".srt"),
+    "vtt":  (to_vtt,  ".vtt"),
+    "txt":  (to_txt,  ".txt"),
+    "md":   (to_markdown, ".md"),
+}
 
 
 def save_all_formats(
     result: dict,
     base_path: str,
-    formats: List[str] = None
-) -> Dict[str, str]:
-    """
-    Save transcription in multiple formats
-    
-    Args:
-        result: Transcription result dict
-        base_path: Base file path (without extension)
-        formats: List of formats to save (json, srt, vtt, txt, md)
-    
-    Returns:
-        Dict mapping format to saved file path
-    """
+    formats: list[str] | None = None,
+) -> dict[str, str]:
+    """Save *result* in the requested *formats*. Returns {format: saved_path}."""
     if formats is None:
         formats = ["json", "srt", "vtt", "txt"]
-    
-    base_path = Path(base_path)
-    saved = {}
-    
-    format_functions = {
-        "json": (to_json, ".json"),
-        "srt": (to_srt, ".srt"),
-        "vtt": (to_vtt, ".vtt"),
-        "txt": (to_txt, ".txt"),
-        "md": (to_markdown, ".md"),
-    }
-    
+
+    base = Path(base_path)
+    saved: dict[str, str] = {}
+
     for fmt in formats:
-        if fmt not in format_functions:
-            logger.warning(f"Unknown format: {fmt}")
+        if fmt not in _FORMAT_MAP:
+            logger.warning("Unknown format: %s", fmt)
             continue
-        
-        func, ext = format_functions[fmt]
-        output_path = base_path.with_suffix(ext)
-        
+        func, ext = _FORMAT_MAP[fmt]
+        out = base.with_suffix(ext)
         try:
-            content = func(result)
-            output_path.write_text(content, encoding="utf-8")
-            saved[fmt] = str(output_path)
-            logger.info(f"Saved {fmt}: {output_path}")
-        except Exception as e:
-            logger.error(f"Failed to save {fmt}: {e}")
-    
+            out.write_text(func(result), encoding="utf-8")
+            saved[fmt] = str(out)
+            logger.info("Saved %s: %s", fmt, out)
+        except Exception as exc:
+            logger.error("Failed to save %s: %s", fmt, exc)
+
     return saved

@@ -16,6 +16,12 @@ services:
       - uploads:/uploads      # Web UI uploads
     environment:
       - ORCHESTRATOR_CONFIG=/config/config.yaml
+    # M13: RAM limit — WhisperX small on a 3-hour file can spike several GB.
+    # Without this, Docker silently kills the container on Windows OOM with no log.
+    deploy:
+      resources:
+        limits:
+          memory: 4g
     logging:
       driver: json-file
       options:
@@ -44,8 +50,9 @@ services:
       - '--path.rootfs=/rootfs'
       - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)'
 
+  # m11: pin promtail to a specific version for reproducible builds
   promtail:
-    image: grafana/promtail:latest
+    image: grafana/promtail:3.3.2
     container_name: transcription-promtail
     restart: unless-stopped
     volumes:
@@ -57,3 +64,4 @@ services:
 volumes:
   uploads:
   promtail-positions:
+  # m10: removed whisper-logs volume — nothing writes to /var/log/whisper

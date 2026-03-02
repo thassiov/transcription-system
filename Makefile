@@ -1,38 +1,39 @@
-# Transcription System - Makefile
+.PHONY: lint format typecheck test test-integration clean help
 
-.PHONY: build up down logs shell clean
+PYTHON := python3
+RUFF   := ruff
+BLACK  := black
+MYPY   := mypy
+PYTEST := pytest
 
-# Build Docker image
-build:
-	docker compose build
+help:
+	@echo "Available targets:"
+	@echo "  lint          Run ruff linter"
+	@echo "  format        Run black formatter (in-place)"
+	@echo "  format-check  Check formatting without modifying files"
+	@echo "  typecheck     Run mypy type checker"
+	@echo "  test          Run unit tests"
+	@echo "  test-integration  Run integration tests (requires running whisper server)"
+	@echo "  clean         Remove __pycache__ and .mypy_cache"
 
-# Start orchestrator
-up:
-	docker compose up -d
+lint:
+	$(RUFF) check whisper-server/ orchestrator/ tests/
 
-# Stop orchestrator
-down:
-	docker compose down
+format:
+	$(BLACK) whisper-server/ orchestrator/ tests/
 
-# View logs
-logs:
-	docker compose logs -f orchestrator
+format-check:
+	$(BLACK) --check whisper-server/ orchestrator/ tests/
 
-# Shell into container
-shell:
-	docker compose exec orchestrator /bin/bash
+typecheck:
+	$(MYPY) whisper-server/server.py whisper-server/transcribe.py orchestrator/
 
-# Clean up
+test:
+	$(PYTEST) tests/ -k "not integration"
+
+test-integration:
+	$(PYTEST) tests/ -k "integration" -v
+
 clean:
-	docker compose down -v --rmi local
-
-# Rebuild and start
-rebuild: build up
-
-# Check orchestrator health
-health:
-	@curl -s http://localhost:8080/api/health | python3 -m json.tool || echo "Orchestrator not running"
-
-# Check whisper server health (edit IP as needed)
-whisper-health:
-	@curl -s http://192.168.1.XXX:9000/health | python3 -m json.tool || echo "Whisper server not reachable"
+	find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
+	rm -rf .mypy_cache .ruff_cache .pytest_cache

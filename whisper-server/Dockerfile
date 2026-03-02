@@ -17,6 +17,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     git \
     curl \
+    gosu \
     && rm -rf /var/lib/apt/lists/*
 
 # Use python3.11 as default
@@ -43,7 +44,7 @@ COPY server.py transcribe.py ./
 
 # Create non-root user with home directory for HuggingFace cache
 RUN useradd --create-home --shell /bin/false appuser \
-    && mkdir -p /app/temp \
+    && mkdir -p /app/temp /data \
     && chown -R appuser:appuser /app
 
 # HuggingFace config - cache directory and token
@@ -53,10 +54,13 @@ ENV HF_TOKEN=""
 # Expose port
 EXPOSE 9000
 
-USER appuser
+# M11: entrypoint chowns /data (named volume, owned by root at container start)
+# so appuser can write metrics.json and errors.json
+COPY entrypoint.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh
 
-# Health check
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
     CMD curl -f http://localhost:9000/health || exit 1
 
+ENTRYPOINT ["/entrypoint.sh"]
 CMD ["python", "server.py"]

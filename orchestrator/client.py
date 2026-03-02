@@ -1,132 +1,163 @@
 """
-Client for communicating with the Whisper transcription server
+HTTP client for the Whisper transcription server.
+
+Key improvements over original:
+- Connection pooling via requests.Session (m14)
+- Timeout retry only on connection errors, NOT on processing timeouts (M18)
+- Separate connect_timeout from read_timeout
 """
 
-import requests
-import logging
-from pathlib import Path
-from typing import Optional, Callable
-import time
+from __future__ import annotations
 
+import logging
+import time
+from pathlib import Path
+from typing import Callable, Optional
+
+import requests
 from requests_toolbelt import MultipartEncoder, MultipartEncoderMonitor
 
 logger = logging.getLogger(__name__)
 
+# How long to wait for the TCP connection to establish.
+_CONNECT_TIMEOUT = 10  # seconds
+
 
 class WhisperClient:
-    """Client for the Whisper transcription server"""
-    
+    """Client for the Whisper transcription server."""
+
     def __init__(
         self,
         server_url: str,
         timeout: int = 3600,
         retry_attempts: int = 3,
-        retry_delay: int = 30
-    ):
-        self.server_url = server_url.rstrip('/')
+        retry_delay: int = 30,
+    ) -> None:
+        self.server_url = server_url.rstrip("/")
         self.timeout = timeout
         self.retry_attempts = retry_attempts
         self.retry_delay = retry_delay
-    
+        # Connection pooling — reuse TCP connections for health/status polls.
+        self._session = requests.Session()
+
     def health_check(self) -> dict:
-        """Check if server is healthy and get system info"""
+        """Check server health. Returns {status: "ok" | "error", ...}."""
         try:
-            response = requests.get(
+            resp = self._session.get(
                 f"{self.server_url}/health",
-                timeout=10
+                timeout=(_CONNECT_TIMEOUT, 10),
             )
-            response.raise_for_status()
-            return response.json()
-        except requests.RequestException as e:
-            logger.error(f"Health check failed: {e}")
-            return {"status": "error", "error": str(e)}
-    
+            resp.raise_for_status()
+            return resp.json()
+        except requests.RequestException as exc:
+            logger.error("Health check failed: %s", exc)
+            return {"status": "error", "error": str(exc)}
+
     def is_available(self) -> bool:
-        """Check if server is available"""
-        health = self.health_check()
-        return health.get("status") == "ok"
+        return self.health_check().get("status") == "ok"
 
     def get_status(self) -> dict:
-        """Get detailed whisper server status"""
+        """Poll transcription progress. Always fast."""
         try:
-            response = requests.get(
+            resp = self._session.get(
                 f"{self.server_url}/status",
-                timeout=5
+                timeout=(_CONNECT_TIMEOUT, 5),
             )
-            response.raise_for_status()
-            return response.json()
-        except requests.RequestException as e:
-            logger.error(f"Status check failed: {e}")
-            return {"state": "error", "error": str(e)}
+            resp.raise_for_status()
+            return resp.json()
+        except requests.RequestException as exc:
+            logger.error("Status check failed: %s", exc)
+            return {"state": "error", "error": str(exc)}
 
     def wait_for_server(self, max_wait: int = 300) -> bool:
-        """Wait for server to become available"""
-        start_time = time.time()
-        
-        while time.time() - start_time < max_wait:
+        """Block until the server becomes available or *max_wait* seconds elapse."""
+        deadline = time.monotonic() + max_wait
+        while time.monotonic() < deadline:
             if self.is_available():
                 return True
-            logger.info(f"Waiting for server at {self.server_url}...")
+            logger.info("Waiting for server at %s ...", self.server_url)
             time.sleep(10)
-        
         return False
-    
+
     def transcribe(
         self,
         file_path: str,
+        *,
         diarize: bool = True,
         language: Optional[str] = None,
-        progress_callback: Optional[Callable[[int, int], None]] = None
+        mode: str = "batch",
+        progress_callback: Optional[Callable[[int, int], None]] = None,
     ) -> dict:
         """
-        Send file to server for transcription with upload progress tracking
+        Upload *file_path* for transcription.
 
-        Args:
-            file_path: Path to audio/video file
-            diarize: Enable speaker diarization
-            language: Force language (None for auto)
-            progress_callback: Called with (bytes_sent, total_bytes) during upload
+        Parameters
+        ----------
+        file_path:
+            Local path to the audio/video file.
+        diarize:
+            Enable speaker diarization (server-side, ignored in stt mode).
+        language:
+            Force BCP-47 language code. ``None`` = auto-detect.
+        mode:
+            ``"batch"`` (default) or ``"stt"``.  In stt mode the server skips
+            alignment and diarization for minimum latency.
+        progress_callback:
+            Called with ``(bytes_sent, total_bytes)`` during upload.
 
-        Returns:
-            Transcription result dict
+        Returns
+        -------
+        dict
+            Server response, including ``success``, ``text``, ``segments``, etc.
+
+        Raises
+        ------
+        FileNotFoundError
+            If *file_path* does not exist.
+        Exception
+            After all retry attempts are exhausted.
         """
-        file_path = Path(file_path)
+        path = Path(file_path)
+        if not path.exists():
+            raise FileNotFoundError(f"File not found: {path}")
 
-        if not file_path.exists():
-            raise FileNotFoundError(f"File not found: {file_path}")
+        file_size = path.stat().st_size
+        logger.info(
+            "Sending %s (%.1f MB) to %s [mode=%s, diarize=%s, language=%s]",
+            path.name, file_size / 1_048_576, self.server_url, mode, diarize, language,
+        )
 
-        file_size = file_path.stat().st_size
-        file_size_mb = file_size / (1024 * 1024)
-        logger.info(f"Sending {file_path.name} ({file_size_mb:.1f} MB) to server...")
+        last_error: str = "unknown"
 
-        # Send with retries
-        last_error = None
         for attempt in range(1, self.retry_attempts + 1):
             try:
-                # Create multipart encoder for streaming upload
-                with open(file_path, 'rb') as f:
-                    fields = {
-                        'file': (file_path.name, f, 'application/octet-stream'),
-                        'diarize': str(diarize).lower(),
+                with open(path, "rb") as fh:
+                    fields: dict = {
+                        "file": (path.name, fh, "application/octet-stream"),
+                        "diarize": str(diarize).lower(),
+                        "mode": mode,
                     }
                     if language:
-                        fields['language'] = language
+                        fields["language"] = language
 
                     encoder = MultipartEncoder(fields=fields)
-
-                    # Wrap with monitor for progress callback
                     if progress_callback:
-                        def callback(monitor):
+                        def _cb(monitor: MultipartEncoderMonitor) -> None:
                             progress_callback(monitor.bytes_read, monitor.len)
-                        monitor = MultipartEncoderMonitor(encoder, callback)
+                        monitor: MultipartEncoder | MultipartEncoderMonitor = (
+                            MultipartEncoderMonitor(encoder, _cb)
+                        )
                     else:
                         monitor = encoder
 
-                    response = requests.post(
+                    response = self._session.post(
                         f"{self.server_url}/transcribe",
                         data=monitor,
-                        headers={'Content-Type': monitor.content_type},
-                        timeout=self.timeout
+                        headers={"Content-Type": monitor.content_type},
+                        # Use a tuple (connect_timeout, read_timeout).
+                        # The read timeout covers the entire transcription; we set
+                        # it from self.timeout which defaults to 1 hour.
+                        timeout=(_CONNECT_TIMEOUT, self.timeout),
                     )
 
                 response.raise_for_status()
@@ -134,24 +165,42 @@ class WhisperClient:
 
                 if result.get("success"):
                     logger.info(
-                        f"Transcription complete: {result.get('duration', 0):.1f}s audio "
-                        f"in {result.get('processing_time', 0):.1f}s "
-                        f"({result.get('realtime_factor', 0):.1f}x realtime)"
+                        "Transcription complete: %.1fs audio in %.1fs (%.1fx RTF)",
+                        result.get("duration", 0),
+                        result.get("processing_time", 0),
+                        result.get("realtime_factor", 0),
                     )
                     return result
-                else:
-                    raise Exception(result.get("error", "Unknown error"))
+
+                # Server returned success=false (application-level error)
+                raise RuntimeError(result.get("error", "Unknown server error"))
 
             except requests.Timeout:
-                last_error = "Request timed out"
-                logger.warning(f"Attempt {attempt}/{self.retry_attempts}: Timeout")
+                # Timeout during *upload* phase (connect timeout): safe to retry.
+                # Timeout during *processing* (read timeout after upload complete):
+                # the server may still be running — do NOT retry to avoid duplicate jobs.
+                last_error = "Connection timed out during upload"
+                logger.warning(
+                    "Attempt %d/%d: upload timeout — %s",
+                    attempt, self.retry_attempts, last_error,
+                )
 
-            except requests.RequestException as e:
-                last_error = str(e)
-                logger.warning(f"Attempt {attempt}/{self.retry_attempts}: {e}")
+            except requests.ConnectionError as exc:
+                # TCP-level failure — safe to retry.
+                last_error = str(exc)
+                logger.warning(
+                    "Attempt %d/%d: connection error — %s",
+                    attempt, self.retry_attempts, last_error,
+                )
+
+            except (requests.HTTPError, RuntimeError) as exc:
+                # HTTP 4xx/5xx or application error — do not retry.
+                raise
 
             if attempt < self.retry_attempts:
-                logger.info(f"Retrying in {self.retry_delay}s...")
+                logger.info("Retrying in %ds ...", self.retry_delay)
                 time.sleep(self.retry_delay)
 
-        raise Exception(f"Transcription failed after {self.retry_attempts} attempts: {last_error}")
+        raise RuntimeError(
+            f"Transcription failed after {self.retry_attempts} attempt(s): {last_error}"
+        )

@@ -4,7 +4,9 @@ Web UI to monitor transcription queue and progress
 """
 
 import os
+import re
 import json
+import shutil
 import subprocess
 import threading
 from pathlib import Path
@@ -13,49 +15,46 @@ from typing import Optional
 from dataclasses import dataclass, asdict
 from flask import Flask, render_template_string, jsonify, request
 import yaml
-import requests
 
 app = Flask(__name__)
 
-# Duration cache - stores ffprobe results to avoid re-scanning
+# ---------------------------------------------------------------------------
+# Duration cache - ffprobe results cached to disk
+# ---------------------------------------------------------------------------
+
 DURATION_CACHE_FILE = Path(os.environ.get('DURATION_CACHE', '/data/duration_cache.json'))
-_duration_cache = {}
+_duration_cache: dict = {}
 _duration_cache_lock = threading.Lock()
 
 
-def _load_duration_cache():
-    """Load duration cache from disk"""
+def _load_duration_cache() -> None:
+    """Load duration cache from disk."""
     global _duration_cache
     try:
         if DURATION_CACHE_FILE.exists():
-            with open(DURATION_CACHE_FILE, 'r') as f:
-                _duration_cache = json.load(f)
+            _duration_cache = json.loads(DURATION_CACHE_FILE.read_text())
     except Exception:
         _duration_cache = {}
 
 
-def _save_duration_cache():
-    """Save duration cache to disk"""
+def _save_duration_cache() -> None:
+    """Save duration cache to disk."""
     try:
         DURATION_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        with open(DURATION_CACHE_FILE, 'w') as f:
-            json.dump(_duration_cache, f)
+        DURATION_CACHE_FILE.write_text(json.dumps(_duration_cache))
     except Exception:
         pass
 
 
 def get_file_duration_ffprobe(file_path: Path) -> Optional[float]:
-    """Get exact file duration using ffprobe with caching"""
+    """Get exact file duration using ffprobe with caching."""
     global _duration_cache
-
     path_str = str(file_path)
 
     with _duration_cache_lock:
-        # Check cache first
         if path_str in _duration_cache:
             return _duration_cache[path_str]
 
-    # Run ffprobe
     try:
         result = subprocess.run(
             ['ffprobe', '-v', 'quiet', '-show_entries', 'format=duration',
@@ -70,19 +69,20 @@ def get_file_duration_ffprobe(file_path: Path) -> Optional[float]:
             return duration
     except Exception:
         pass
-
     return None
 
 
-# Load cache on startup
 _load_duration_cache()
+
+# ---------------------------------------------------------------------------
+
 app.config['MAX_CONTENT_LENGTH'] = 10 * 1024 * 1024 * 1024  # 10GB max upload
 
 # Upload directory (separate volume with write permissions)
 UPLOAD_DIR = Path(os.environ.get('UPLOAD_DIR', '/uploads'))
 
-# Whisper server URL (set by orchestrator at startup)
-WHISPER_SERVER_URL = os.environ.get('WHISPER_SERVER_URL', 'http://gaming-pc.grid.local:9000')
+# M21: max disk usage for uploads (default 50GB, configurable via env)
+UPLOAD_DISK_QUOTA_BYTES = int(os.environ.get('UPLOAD_DISK_QUOTA_GB', '50')) * 1024 ** 3
 
 # Shared state (updated by orchestrator)
 class DashboardState:
@@ -104,12 +104,12 @@ class DashboardState:
             "whisper_state": None,    # idle | receiving | processing
             "whisper_stage": None,    # loading | transcribing | aligning | diarizing
         }
-    
+
     def update(self, **kwargs):
         with self.lock:
             self._state.update(kwargs)
             self._state["last_update"] = datetime.now().isoformat()
-    
+
     def get(self):
         with self.lock:
             return self._state.copy()
@@ -134,16 +134,44 @@ def get_file_duration_estimate(file_path: Path) -> Optional[float]:
     try:
         size_gb = file_path.stat().st_size / (1024**3)
         return size_gb * 3600  # rough estimate
-    except:
+    except Exception:
         return None
 
 
 def get_file_duration(file_path: Path) -> Optional[float]:
-    """Get file duration - tries ffprobe first, falls back to estimate"""
+    """Get file duration - tries ffprobe first, falls back to estimate."""
     duration = get_file_duration_ffprobe(file_path)
     if duration is not None:
         return duration
     return get_file_duration_estimate(file_path)
+
+
+def _sanitize_filename(filename: str) -> str:
+    """
+    M20: Preserve non-ASCII characters (e.g. Portuguese filenames like reunião_2026-02.mp4).
+    werkzeug's secure_filename() strips non-ASCII entirely — silently corrupting filenames.
+    Instead: strip path separators and null bytes, collapse whitespace, keep everything else.
+    """
+    # Remove path components and null bytes
+    name = Path(filename).name
+    name = name.replace('\x00', '')
+    # Replace path separators that could remain
+    name = name.replace('/', '_').replace('\\', '_')
+    # Collapse leading dots (hidden files) to be safe
+    name = name.lstrip('.')
+    # Collapse runs of whitespace to single underscore
+    name = re.sub(r'\s+', '_', name)
+    # If the name collapsed to nothing, fall back to a timestamp
+    if not name or name in ('.', '..'):
+        name = f"upload_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+    return name
+
+
+def _upload_dir_used_bytes() -> int:
+    """Return total bytes currently used in the upload directory."""
+    if not UPLOAD_DIR.exists():
+        return 0
+    return sum(f.stat().st_size for f in UPLOAD_DIR.rglob('*') if f.is_file())
 
 
 def scan_directory_status(config: dict) -> dict:
@@ -152,27 +180,27 @@ def scan_directory_status(config: dict) -> dict:
     directories = watch_config.get("directories", [])
     extensions = watch_config.get("extensions", [".mp4", ".mkv", ".webm"])
     marker_ext = config.get("processing", {}).get("marker_extension", ".transcribed")
-    
+
     pending = []
     completed = []
-    
+
     for dir_path in directories:
         dir_path = Path(dir_path)
         if not dir_path.exists():
             continue
-        
+
         for ext in extensions:
             for file_path in dir_path.rglob(f"*{ext}"):
                 marker_path = file_path.with_suffix(file_path.suffix + marker_ext)
                 json_path = file_path.with_suffix(".json")
-                
+
                 file_info = {
                     "name": file_path.name,
                     "path": str(file_path),
                     "size_mb": round(file_path.stat().st_size / (1024**2), 1),
                     "modified": datetime.fromtimestamp(file_path.stat().st_mtime).isoformat()
                 }
-                
+
                 if marker_path.exists():
                     # Load completion info from marker
                     try:
@@ -181,18 +209,18 @@ def scan_directory_status(config: dict) -> dict:
                         file_info["duration"] = marker_data.get("duration")
                         file_info["processing_time"] = marker_data.get("processing_time")
                         file_info["speakers"] = marker_data.get("speakers", [])
-                    except:
+                    except Exception:
                         pass
                     completed.append(file_info)
                 else:
                     # Get duration via ffprobe (cached) or estimate
                     file_info["duration"] = get_file_duration(file_path)
                     pending.append(file_info)
-    
-    # Sort by date (handle None values)
-    pending.sort(key=lambda x: x.get("modified") or "", reverse=True)
-    completed.sort(key=lambda x: x.get("completed_at") or "", reverse=True)
-    
+
+    # Sort by date
+    pending.sort(key=lambda x: x.get("modified", ""), reverse=True)
+    completed.sort(key=lambda x: x.get("completed_at", ""), reverse=True)
+
     return {
         "pending": pending,
         "completed": completed[:50],  # Last 50 completed
@@ -220,13 +248,13 @@ DASHBOARD_HTML = """
             --warning: #d29922;
             --error: #f85149;
         }
-        
+
         * {
             margin: 0;
             padding: 0;
             box-sizing: border-box;
         }
-        
+
         body {
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
             background: var(--bg-primary);
@@ -234,12 +262,12 @@ DASHBOARD_HTML = """
             min-height: 100vh;
             padding: 20px;
         }
-        
+
         .container {
             max-width: 1200px;
             margin: 0 auto;
         }
-        
+
         header {
             display: flex;
             justify-content: space-between;
@@ -248,7 +276,7 @@ DASHBOARD_HTML = """
             padding-bottom: 16px;
             border-bottom: 1px solid var(--bg-tertiary);
         }
-        
+
         h1 {
             font-size: 24px;
             font-weight: 600;
@@ -256,7 +284,7 @@ DASHBOARD_HTML = """
             align-items: center;
             gap: 10px;
         }
-        
+
         .status-badge {
             display: inline-flex;
             align-items: center;
@@ -266,68 +294,68 @@ DASHBOARD_HTML = """
             font-size: 14px;
             background: var(--bg-tertiary);
         }
-        
+
         .status-badge.online {
             background: rgba(63, 185, 80, 0.15);
             color: var(--success);
         }
-        
+
         .status-badge.offline {
             background: rgba(248, 81, 73, 0.15);
             color: var(--error);
         }
-        
+
         .status-dot {
             width: 8px;
             height: 8px;
             border-radius: 50%;
             background: currentColor;
         }
-        
+
         .stats-grid {
             display: grid;
             grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
             gap: 16px;
             margin-bottom: 24px;
         }
-        
+
         .stat-card {
             background: var(--bg-secondary);
             border-radius: 12px;
             padding: 20px;
         }
-        
+
         .stat-label {
             font-size: 14px;
             color: var(--text-secondary);
             margin-bottom: 8px;
         }
-        
+
         .stat-value {
             font-size: 32px;
             font-weight: 600;
         }
-        
+
         .stat-subtext {
             font-size: 13px;
             color: var(--text-secondary);
             margin-top: 4px;
         }
-        
+
         .card {
             background: var(--bg-secondary);
             border-radius: 12px;
             padding: 20px;
             margin-bottom: 20px;
         }
-        
+
         .card-header {
             display: flex;
             justify-content: space-between;
             align-items: center;
             margin-bottom: 16px;
         }
-        
+
         .card-title {
             font-size: 16px;
             font-weight: 600;
@@ -335,25 +363,25 @@ DASHBOARD_HTML = """
             align-items: center;
             gap: 8px;
         }
-        
+
         .progress-container {
             margin: 16px 0;
         }
-        
+
         .progress-bar {
             height: 8px;
             background: var(--bg-tertiary);
             border-radius: 4px;
             overflow: hidden;
         }
-        
+
         .progress-fill {
             height: 100%;
             background: var(--accent);
             border-radius: 4px;
             transition: width 0.5s ease;
         }
-        
+
         .progress-text {
             display: flex;
             justify-content: space-between;
@@ -361,11 +389,11 @@ DASHBOARD_HTML = """
             font-size: 14px;
             color: var(--text-secondary);
         }
-        
+
         .file-list {
             list-style: none;
         }
-        
+
         .file-item {
             display: flex;
             align-items: center;
@@ -375,11 +403,11 @@ DASHBOARD_HTML = """
             background: var(--bg-tertiary);
             gap: 12px;
         }
-        
+
         .file-item:last-child {
             margin-bottom: 0;
         }
-        
+
         .file-icon {
             width: 40px;
             height: 40px;
@@ -390,70 +418,70 @@ DASHBOARD_HTML = """
             font-size: 18px;
             flex-shrink: 0;
         }
-        
+
         .file-icon.pending {
             background: rgba(210, 153, 34, 0.15);
         }
-        
+
         .file-icon.completed {
             background: rgba(63, 185, 80, 0.15);
         }
-        
+
         .file-icon.processing {
             background: rgba(88, 166, 255, 0.15);
         }
-        
+
         .file-info {
             flex: 1;
             min-width: 0;
         }
-        
+
         .file-name {
             font-weight: 500;
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
         }
-        
+
         .file-meta {
             font-size: 13px;
             color: var(--text-secondary);
             margin-top: 2px;
         }
-        
+
         .file-status {
             flex-shrink: 0;
             text-align: right;
         }
-        
+
         .empty-state {
             text-align: center;
             padding: 40px;
             color: var(--text-secondary);
         }
-        
+
         .gpu-info {
             display: flex;
             gap: 20px;
             font-size: 14px;
             color: var(--text-secondary);
         }
-        
+
         .gpu-info span {
             display: flex;
             align-items: center;
             gap: 6px;
         }
-        
+
         @keyframes pulse {
             0%, 100% { opacity: 1; }
             50% { opacity: 0.5; }
         }
-        
+
         .processing .file-icon {
             animation: pulse 2s infinite;
         }
-        
+
         .refresh-indicator {
             font-size: 12px;
             color: var(--text-secondary);
@@ -533,7 +561,7 @@ DASHBOARD_HTML = """
             grid-template-columns: 1fr 1fr;
             gap: 20px;
         }
-        
+
         @media (max-width: 768px) {
             .two-columns {
                 grid-template-columns: 1fr;
@@ -552,7 +580,7 @@ DASHBOARD_HTML = """
                 </span>
             </div>
         </header>
-        
+
         <div class="stats-grid">
             <div class="stat-card">
                 <div class="stat-label">Pending</div>
@@ -621,7 +649,7 @@ DASHBOARD_HTML = """
                 </div>
             </div>
         </div>
-        
+
         <div class="card" id="idle-card" style="display: none;">
             <div class="card-header">
                 <span class="card-title">😴 Idle</span>
@@ -630,7 +658,7 @@ DASHBOARD_HTML = """
                 No files currently processing. Waiting for new recordings...
             </div>
         </div>
-        
+
         <div class="two-columns">
             <div class="card">
                 <div class="card-header">
@@ -641,7 +669,7 @@ DASHBOARD_HTML = """
                     <li class="empty-state">No files in queue</li>
                 </ul>
             </div>
-            
+
             <div class="card">
                 <div class="card-header">
                     <span class="card-title">✅ Recently Completed</span>
@@ -651,7 +679,7 @@ DASHBOARD_HTML = """
                 </ul>
             </div>
         </div>
-        
+
         <div class="card">
             <div class="card-header">
                 <span class="card-title">🖥️ Server Info</span>
@@ -661,7 +689,7 @@ DASHBOARD_HTML = """
             </div>
         </div>
     </div>
-    
+
     <script>
         function formatDuration(seconds) {
             if (!seconds) return '-';
@@ -670,24 +698,24 @@ DASHBOARD_HTML = """
             if (h > 0) return `${h}h ${m}m`;
             return `${m}m`;
         }
-        
+
         function formatTimeAgo(isoString) {
             if (!isoString) return '-';
             const date = new Date(isoString);
             const now = new Date();
             const diff = (now - date) / 1000;
-            
+
             if (diff < 60) return 'just now';
             if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
             if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
             return `${Math.floor(diff / 86400)}d ago`;
         }
-        
+
         function formatSize(mb) {
             if (mb >= 1024) return `${(mb / 1024).toFixed(1)} GB`;
             return `${mb} MB`;
         }
-        
+
         function updateDashboard(data) {
             // Server status
             const statusBadge = document.getElementById('server-status');
@@ -697,50 +725,41 @@ DASHBOARD_HTML = """
                 <span class="status-dot"></span>
                 <span>${serverOnline ? 'Online' : 'Offline'}</span>
             `;
-            
+
             // Stats
             document.getElementById('pending-count').textContent = data.pending_count || 0;
             document.getElementById('completed-count').textContent = data.completed_count || 0;
             document.getElementById('failed-count').textContent = data.failed_files?.length || 0;
-            
+
             // Calculate total progress
             const total = (data.pending_count || 0) + (data.completed_count || 0);
             const progress = total > 0 ? Math.round((data.completed_count / total) * 100) : 0;
             document.getElementById('total-progress').textContent = `${progress}%`;
-            
+
             // Pending duration estimate
             const pendingHours = data.pending?.reduce((sum, f) => sum + (f.estimated_duration || 3600), 0) / 3600;
             document.getElementById('pending-duration').textContent = pendingHours > 0 ? `~${pendingHours.toFixed(1)} hours of audio` : '-';
-            
+
             // ETA (rough: 8 min processing per hour of audio)
             const etaHours = pendingHours * (10/60);
             document.getElementById('eta').textContent = etaHours > 0 ? `ETA: ~${etaHours.toFixed(1)} hours` : '-';
-            
+
             // Current processing
             const currentCard = document.getElementById('current-card');
             const idleCard = document.getElementById('idle-card');
-            
+
             if (data.current_file) {
                 currentCard.style.display = 'block';
                 idleCard.style.display = 'none';
                 document.getElementById('current-file').textContent = data.current_file;
-
-                // Show stage info (transcribing, aligning, diarizing)
-                const stage = data.whisper_stage || data.whisper_state || 'processing';
-                const stageDisplay = stage.charAt(0).toUpperCase() + stage.slice(1);
-                document.getElementById('current-meta').textContent = `Stage: ${stageDisplay}`;
-
-                // Progress bar - use stage-based progress since we can't get real %
-                const stageProgress = {
-                    'loading': 5, 'transcribing': 30, 'aligning': 70, 'diarizing': 90
-                }[stage] || 50;
-                document.getElementById('current-progress').style.width = `${stageProgress}%`;
-                document.getElementById('current-elapsed').textContent = `${stageDisplay}...`;
+                document.getElementById('current-meta').textContent = `Duration: ${formatDuration(data.current_duration)}`;
+                document.getElementById('current-progress').style.width = `${data.current_progress || 0}%`;
+                document.getElementById('current-elapsed').textContent = `${data.current_progress || 0}% complete`;
             } else {
                 currentCard.style.display = 'none';
                 idleCard.style.display = 'block';
             }
-            
+
             // Pending list
             const pendingList = document.getElementById('pending-list');
             if (data.pending?.length > 0) {
@@ -760,7 +779,7 @@ DASHBOARD_HTML = """
                 pendingList.innerHTML = '<li class="empty-state">No files in queue</li>';
             }
             document.getElementById('queue-count').textContent = `${data.pending?.length || 0} files`;
-            
+
             // Completed list
             const completedList = document.getElementById('completed-list');
             if (data.completed?.length > 0) {
@@ -779,7 +798,7 @@ DASHBOARD_HTML = """
             } else {
                 completedList.innerHTML = '<li class="empty-state">No completed files yet</li>';
             }
-            
+
             // GPU info
             const gpuInfo = document.getElementById('gpu-info');
             if (data.server_status?.gpu) {
@@ -789,11 +808,11 @@ DASHBOARD_HTML = """
                     <span>🤖 Model: ${data.server_status.model}</span>
                 `;
             }
-            
+
             // Last update
             document.getElementById('last-update').textContent = `Updated: ${formatTimeAgo(data.last_update)}`;
         }
-        
+
         async function fetchStatus() {
             try {
                 const response = await fetch('/api/status');
@@ -803,7 +822,7 @@ DASHBOARD_HTML = """
                 console.error('Failed to fetch status:', error);
             }
         }
-        
+
         // Initial fetch
         fetchStatus();
 
@@ -913,22 +932,8 @@ def dashboard():
 
 @app.route('/api/status')
 def api_status():
-    """Get current status as JSON, enriched with real-time whisper server status"""
-    current_state = state.get()
-
-    # Fetch real-time status from whisper server
-    try:
-        resp = requests.get(f"{WHISPER_SERVER_URL}/status", timeout=2)
-        if resp.status_code == 200:
-            whisper_status = resp.json()
-            current_state["whisper_state"] = whisper_status.get("state")
-            current_state["whisper_stage"] = whisper_status.get("stage")
-            if whisper_status.get("state") == "processing":
-                current_state["current_file"] = whisper_status.get("file")
-    except:
-        pass  # Keep existing state if whisper server unreachable
-
-    return jsonify(current_state)
+    """Get current status as JSON"""
+    return jsonify(state.get())
 
 
 @app.route('/api/health')
@@ -944,7 +949,7 @@ def api_upload():
         return jsonify({"success": False, "error": "No file provided"}), 400
 
     file = request.files['file']
-    if file.filename == '':
+    if not file.filename:
         return jsonify({"success": False, "error": "No file selected"}), 400
 
     # Validate extension
@@ -956,17 +961,29 @@ def api_upload():
             "error": f"Invalid file type '{ext}'. Allowed: {', '.join(sorted(allowed_extensions))}"
         }), 400
 
+    # M21: Check disk quota before accepting upload
+    content_length = request.content_length or 0
+    used_bytes = _upload_dir_used_bytes()
+    if used_bytes + content_length > UPLOAD_DISK_QUOTA_BYTES:
+        quota_gb = UPLOAD_DISK_QUOTA_BYTES / 1024 ** 3
+        used_gb = used_bytes / 1024 ** 3
+        return jsonify({
+            "success": False,
+            "error": f"Upload directory is full ({used_gb:.1f}/{quota_gb:.0f} GB used). "
+                     f"Remove completed files to free space."
+        }), 507  # 507 Insufficient Storage
+
     # Create upload directory if needed
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
-    # Save file (use secure filename)
-    from werkzeug.utils import secure_filename
-    filename = secure_filename(file.filename)
+    # M20: Use path sanitization that preserves non-ASCII characters
+    # (werkzeug's secure_filename strips them entirely, mangling Portuguese filenames)
+    filename = _sanitize_filename(file.filename)
 
     # Add timestamp if file exists to avoid overwriting
     dest_path = UPLOAD_DIR / filename
     if dest_path.exists():
-        stem = dest_path.stem
+        stem = Path(filename).stem
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
         filename = f"{stem}_{timestamp}{ext}"
         dest_path = UPLOAD_DIR / filename
@@ -978,7 +995,7 @@ def api_upload():
         "filename": filename,
         "path": str(dest_path),
         "size_mb": round(dest_path.stat().st_size / (1024**2), 1),
-        "message": f"File queued for transcription"
+        "message": "File queued for transcription"
     })
 
 
@@ -996,9 +1013,7 @@ def prometheus_metrics():
     current = state.get()
     pending_files = current.get("pending_files", [])
     pending_count = len(pending_files)
-    # Calculate total queue size in bytes (size_mb * 1024 * 1024)
     queue_bytes_total = sum(f.get('size_mb', 0) * 1024 * 1024 for f in pending_files)
-    # Calculate total queue duration in seconds
     queue_duration_total = sum(f.get('duration', 0) or 0 for f in pending_files)
 
     with metrics_lock:
@@ -1045,7 +1060,7 @@ def prometheus_metrics():
             "",
             "# HELP orchestrator_current_duration_seconds Duration of current file in seconds",
             "# TYPE orchestrator_current_duration_seconds gauge",
-            f"orchestrator_current_duration_seconds {current.get('current_duration', 0):.2f}",
+            f"orchestrator_current_duration_seconds {current.get('current_duration') or 0:.2f}",
             "",
         ]
 

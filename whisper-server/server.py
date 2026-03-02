@@ -1,47 +1,113 @@
 """
 Whisper Transcription Server
-Runs on Windows Gaming PC with GTX 1650
 
 Threading model:
-- Flask runs with threaded=True
-- /health, /status, /metrics always respond quickly
-- /transcribe blocks but doesn't prevent other endpoints
+- Flask runs with threaded=True so /health, /status, /metrics always respond.
+- /transcribe is serialised by _transcribe_semaphore (one GPU, one job).
+  A second simultaneous request receives HTTP 503 immediately.
+- All shared state is protected by fine-grained locks.
+
+Environment variables:
+  WHISPER_MODEL          WhisperX model size (default: small)
+  WHISPER_BATCH_SIZE     Batch size for transcription (default: 4)
+  WHISPER_MODEL_TTL      Seconds to keep model warm after last use (default: 300)
+  HF_TOKEN               HuggingFace token for diarization
 """
 
-import os
-import tempfile
+from __future__ import annotations
+
+import json
 import logging
+import os
+import shutil
+import tempfile
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from flask import Flask, request, jsonify, Response
-from flask_cors import CORS
-from transcribe import transcribe_audio, get_system_info
 
-# Status state - tracks current processing state
-status_lock = threading.Lock()
-current_status = {
-    "state": "idle",           # idle | receiving | processing | error
-    "stage": None,             # loading | transcribing | aligning | diarizing
+from flask import Flask, Response, jsonify, request
+from flask_cors import CORS
+
+from transcribe import clear_gpu_memory, get_system_info, transcribe_audio
+
+# ---------------------------------------------------------------------------
+# Logging — structured JSON for Loki
+# ---------------------------------------------------------------------------
+
+
+class _JsonFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:  # noqa: D102
+        payload = {
+            "ts": datetime.utcfromtimestamp(record.created).isoformat() + "Z",
+            "level": record.levelname,
+            "logger": record.name,
+            "msg": record.getMessage(),
+        }
+        if record.exc_info:
+            payload["exc"] = self.formatException(record.exc_info)
+        return json.dumps(payload, ensure_ascii=False)
+
+
+def _setup_logging() -> None:
+    handler = logging.StreamHandler()
+    handler.setFormatter(_JsonFormatter())
+    root = logging.getLogger()
+    root.handlers = [handler]
+    root.setLevel(logging.INFO)
+
+
+_setup_logging()
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Flask app
+# ---------------------------------------------------------------------------
+
+app = Flask(__name__)
+CORS(app)
+app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024 * 1024  # 5 GB
+
+ALLOWED_EXTENSIONS = {
+    ".mp4", ".mkv", ".webm", ".mp3", ".wav", ".m4a",
+    ".ogg", ".flac", ".avi", ".mov",
+}
+
+# ---------------------------------------------------------------------------
+# Concurrency guard — exactly one transcription at a time (C1)
+# ---------------------------------------------------------------------------
+
+_transcribe_semaphore = threading.Semaphore(1)
+
+# ---------------------------------------------------------------------------
+# Request state
+# ---------------------------------------------------------------------------
+
+_status_lock = threading.Lock()
+_status: dict = {
+    "state": "idle",         # idle | receiving | processing | error
+    "stage": None,           # loading | transcribing | aligning | diarizing
     "file": None,
     "file_size_bytes": None,
-    "audio_duration_seconds": None,
     "bytes_received": 0,
     "bytes_total": 0,
     "started_at": None,
     "error": None,
-    "last_completed": None,    # info about last completed transcription
+    "last_completed": None,
 }
 
-# Metrics counters - for Prometheus
-metrics_lock = threading.Lock()
-METRICS_FILE = "/data/metrics.json"  # Persistent storage
+# ---------------------------------------------------------------------------
+# Metrics
+# ---------------------------------------------------------------------------
 
-def load_metrics():
-    """Load metrics from file if exists"""
-    import json
-    default = {
+_metrics_lock = threading.Lock()
+_METRICS_FILE = Path(os.environ.get("METRICS_FILE", "/data/metrics.json"))
+_ERRORS_FILE = Path(os.environ.get("ERRORS_FILE", "/data/errors.json"))
+_server_start_time = time.time()
+
+
+def _load_metrics() -> dict:
+    default: dict = {
         "transcriptions_total": 0,
         "transcriptions_failed": 0,
         "audio_seconds_total": 0.0,
@@ -50,398 +116,374 @@ def load_metrics():
         "last_duration_seconds": 0.0,
         "last_processing_seconds": 0.0,
         "currently_processing": 0,
-        "start_time": time.time(),
     }
     try:
-        with open(METRICS_FILE, 'r') as f:
-            saved = json.load(f)
-            # Merge saved counters with defaults (keep counters, reset gauges)
-            default["transcriptions_total"] = saved.get("transcriptions_total", 0)
-            default["transcriptions_failed"] = saved.get("transcriptions_failed", 0)
-            default["audio_seconds_total"] = saved.get("audio_seconds_total", 0.0)
-            default["processing_seconds_total"] = saved.get("processing_seconds_total", 0.0)
+        saved = json.loads(_METRICS_FILE.read_text())
+        for key in ("transcriptions_total", "transcriptions_failed",
+                    "audio_seconds_total", "processing_seconds_total"):
+            default[key] = saved.get(key, default[key])
     except (FileNotFoundError, json.JSONDecodeError):
         pass
     return default
 
-def save_metrics():
-    """Save metrics to file"""
-    import json
-    import os
-    os.makedirs(os.path.dirname(METRICS_FILE), exist_ok=True)
-    with open(METRICS_FILE, 'w') as f:
-        json.dump(metrics, f)
 
-ERRORS_FILE = "/data/errors.json"
-
-def log_error(filename: str, error: str):
-    """Log error to file for Loki/Grafana"""
-    import json
-    import os
-    from datetime import datetime
-
-    os.makedirs(os.path.dirname(ERRORS_FILE), exist_ok=True)
-
-    # Load existing errors
-    errors = []
+def _save_metrics(snapshot: dict) -> None:
+    """Persist metrics to disk. Call *outside* _metrics_lock."""
     try:
-        with open(ERRORS_FILE, 'r') as f:
-            errors = json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
-        pass
-
-    # Append new error (keep last 100)
-    errors.append({
-        "timestamp": datetime.now().isoformat(),
-        "file": filename,
-        "error": error
-    })
-    errors = errors[-100:]  # Keep last 100
-
-    with open(ERRORS_FILE, 'w') as f:
-        json.dump(errors, f, indent=2)
-
-metrics = load_metrics()
-
-# Setup logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
-
-app = Flask(__name__)
-CORS(app)
-
-# Config
-MAX_CONTENT_LENGTH = 5 * 1024 * 1024 * 1024  # 5GB max file size
-app.config['MAX_CONTENT_LENGTH'] = MAX_CONTENT_LENGTH
-
-ALLOWED_EXTENSIONS = {'.mp4', '.mkv', '.webm', '.mp3', '.wav', '.m4a', '.ogg', '.flac', '.avi', '.mov'}
+        _METRICS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        _METRICS_FILE.write_text(json.dumps(snapshot))
+    except OSError as exc:
+        logger.error("Failed to persist metrics: %s", exc)
 
 
-def allowed_file(filename):
+def _log_error(filename: str, error: str) -> None:
+    """Append an error record. Thread-safe via its own file write."""
+    try:
+        _ERRORS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            errors: list = json.loads(_ERRORS_FILE.read_text())
+        except (FileNotFoundError, json.JSONDecodeError):
+            errors = []
+        errors.append({
+            "timestamp": datetime.now().isoformat(),
+            "file": filename,
+            "error": error,
+        })
+        _ERRORS_FILE.write_text(json.dumps(errors[-100:], indent=2))
+    except OSError as exc:
+        logger.error("Failed to log error record: %s", exc)
+
+
+_metrics = _load_metrics()
+
+# ---------------------------------------------------------------------------
+# Routes
+# ---------------------------------------------------------------------------
+
+
+def _allowed(filename: str) -> bool:
     return Path(filename).suffix.lower() in ALLOWED_EXTENSIONS
 
 
-@app.route('/health', methods=['GET'])
-def health_check():
-    """Health check endpoint - always responds quickly"""
+@app.route("/health", methods=["GET"])
+def health_check() -> Response:
+    """Always responds quickly — safe to call during transcription."""
     info = get_system_info()
-    with status_lock:
-        state = current_status["state"]
-        stage = current_status["stage"]
-
-    response = {"status": "ok", "state": state, **info}
+    with _status_lock:
+        state = _status["state"]
+        stage = _status["stage"]
+    body: dict = {"status": "ok", "state": state, **info}
     if state == "processing" and stage:
-        response["stage"] = stage
-    return jsonify(response)
+        body["stage"] = stage
+    return jsonify(body)
 
 
-@app.route('/errors', methods=['GET'])
-def get_errors():
-    """Get recent transcription errors"""
-    import json
+@app.route("/errors", methods=["GET"])
+def get_errors() -> Response:
     try:
-        with open(ERRORS_FILE, 'r') as f:
-            errors = json.load(f)
-        return jsonify(errors)
+        return jsonify(json.loads(_ERRORS_FILE.read_text()))
     except (FileNotFoundError, json.JSONDecodeError):
         return jsonify([])
 
 
-@app.route('/transcribe', methods=['POST'])
-def transcribe():
+@app.route("/status", methods=["GET"])
+def status() -> Response:
+    """Detailed current state. Always responds quickly."""
+    with _status_lock:
+        state = _status["state"]
+        resp: dict = {"state": state}
+        if state == "idle":
+            if _status["last_completed"]:
+                resp["last_completed"] = _status["last_completed"]
+            with _metrics_lock:
+                resp["totals"] = {
+                    "transcriptions": _metrics["transcriptions_total"],
+                    "failed": _metrics["transcriptions_failed"],
+                    "audio_seconds": _metrics["audio_seconds_total"],
+                }
+        elif state == "receiving":
+            resp["file"] = _status["file"]
+            resp["bytes_received"] = _status["bytes_received"]
+            resp["bytes_total"] = _status["bytes_total"]
+            resp["started_at"] = _status["started_at"]
+        elif state == "processing":
+            resp["stage"] = _status["stage"]
+            resp["file"] = _status["file"]
+            resp["file_size_bytes"] = _status["file_size_bytes"]
+            resp["started_at"] = _status["started_at"]
+        elif state == "error":
+            resp["file"] = _status["file"]
+            resp["error"] = _status["error"]
+    return jsonify(resp)
+
+
+@app.route("/transcribe", methods=["POST"])
+def transcribe() -> Response:
     """
-    Transcribe audio/video file
+    Transcribe an audio/video file.
 
-    POST /transcribe
-    - file: multipart file upload
-    - diarize: bool (default: true) - enable speaker diarization
-    - language: str (default: auto) - force language code (e.g., 'en', 'pt')
-
-    Returns JSON with transcription, segments, and speaker info
+    Form fields
+    -----------
+    file        : multipart file (required)
+    diarize     : "true" | "false"  (default "true")
+    language    : BCP-47 code or "auto"  (default auto)
+    mode        : "stt" | "batch"  (default "batch")
+                  In "stt" mode alignment and diarization are skipped for
+                  minimum latency; ideal for voice-to-text from the Android app.
     """
-
-    # Check if file was uploaded
-    if 'file' not in request.files:
+    # --- Validation --------------------------------------------------------
+    if "file" not in request.files:
         return jsonify({"error": "No file provided"}), 400
-
-    file = request.files['file']
-
-    if file.filename == '':
+    file = request.files["file"]
+    if not file.filename:
         return jsonify({"error": "No file selected"}), 400
-
-    if not allowed_file(file.filename):
+    if not _allowed(file.filename):
         return jsonify({
-            "error": f"File type not allowed. Supported: {', '.join(ALLOWED_EXTENSIONS)}"
+            "error": f"File type not allowed. Supported: {', '.join(sorted(ALLOWED_EXTENSIONS))}"
         }), 400
 
-    # Get options
-    diarize = request.form.get('diarize', 'true').lower() == 'true'
-    language = request.form.get('language', None)
-    if language == 'auto':
+    # --- Concurrency guard (C1) -------------------------------------------
+    acquired = _transcribe_semaphore.acquire(blocking=False)
+    if not acquired:
+        with _status_lock:
+            current_state = _status["state"]
+            current_file = _status["file"]
+        logger.warning(
+            "Rejected concurrent /transcribe request for '%s' (server busy: %s)",
+            file.filename, current_state,
+        )
+        return jsonify({
+            "error": "Server busy — one transcription at a time",
+            "state": current_state,
+            "current_file": current_file,
+        }), 503
+
+    # --- Parse options -----------------------------------------------------
+    mode = request.form.get("mode", "batch").lower()
+    stt_mode = mode == "stt"
+    diarize = not stt_mode and request.form.get("diarize", "true").lower() == "true"
+    align = not stt_mode
+    language = request.form.get("language") or None
+    if language == "auto":
         language = None
 
-    # Get content length for progress tracking
     content_length = request.content_length or 0
+    filename = file.filename
 
-    logger.info(f"Receiving file: {file.filename} (diarize={diarize}, language={language})")
+    logger.info(
+        "Transcription request: file=%s mode=%s diarize=%s align=%s language=%s size=%d",
+        filename, mode, diarize, align, language, content_length,
+    )
 
-    # Update status: receiving
-    with status_lock:
-        current_status["state"] = "receiving"
-        current_status["file"] = file.filename
-        current_status["bytes_total"] = content_length
-        current_status["bytes_received"] = 0
-        current_status["started_at"] = datetime.now().isoformat()
-        current_status["error"] = None
-
-    # Save to temp file
-    temp_dir = tempfile.mkdtemp()
-    temp_path = Path(temp_dir) / file.filename
-
+    temp_dir: str = tempfile.mkdtemp()
     try:
+        # --- Update status: receiving -------------------------------------
+        with _status_lock:
+            _status.update({
+                "state": "receiving",
+                "file": filename,
+                "bytes_total": content_length,
+                "bytes_received": 0,
+                "started_at": datetime.now().isoformat(),
+                "error": None,
+                "stage": None,
+            })
+
+        temp_path = Path(temp_dir) / filename
         file.save(temp_path)
         file_size = temp_path.stat().st_size
-        logger.info(f"Saved to temp: {temp_path} ({file_size / 1024 / 1024:.1f} MB)")
+        logger.info("Saved to temp: %s (%.1f MB)", temp_path, file_size / 1_048_576)
 
-        # Update status: processing
-        with status_lock:
-            current_status["state"] = "processing"
-            current_status["bytes_received"] = file_size
-            current_status["file_size_bytes"] = file_size
+        # --- Update status: processing ------------------------------------
+        with _status_lock:
+            _status["state"] = "processing"
+            _status["bytes_received"] = file_size
+            _status["file_size_bytes"] = file_size
 
-        # Track processing start (set to 1, not increment, to avoid counter drift)
-        with metrics_lock:
-            metrics["currently_processing"] = 1
+        with _metrics_lock:
+            _metrics["currently_processing"] = 1
 
-        # Status callback for stage updates
-        def on_stage_change(stage: str):
-            with status_lock:
-                current_status["stage"] = stage
-            logger.info(f"Stage: {stage}")
+        def on_stage(stage: str) -> None:
+            with _status_lock:
+                _status["stage"] = stage
 
-        # Transcribe
+        # --- Transcribe ---------------------------------------------------
         result = transcribe_audio(
             str(temp_path),
             diarize=diarize,
             language=language,
-            status_callback=on_stage_change
+            align=align,
+            status_callback=on_stage,
         )
 
-        logger.info(f"Transcription complete: {len(result['segments'])} segments")
+        logger.info(
+            "Transcription complete: segments=%d duration=%.1fs rtf=%.2f",
+            len(result["segments"]), result["duration"], result["realtime_factor"],
+        )
 
-        # Update metrics on success
-        with metrics_lock:
-            metrics["currently_processing"] = 0
-            metrics["transcriptions_total"] += 1
-            metrics["audio_seconds_total"] += result.get("duration", 0)
-            metrics["processing_seconds_total"] += result.get("processing_time", 0)
-            metrics["last_duration_seconds"] = result.get("duration", 0)
-            metrics["last_processing_seconds"] = result.get("processing_time", 0)
-            metrics["last_realtime_factor"] = result.get("realtime_factor", 0)
-            save_metrics()  # Persist counters
+        # --- Update metrics -----------------------------------------------
+        with _metrics_lock:
+            _metrics["currently_processing"] = 0
+            _metrics["transcriptions_total"] += 1
+            _metrics["audio_seconds_total"] += result.get("duration", 0)
+            _metrics["processing_seconds_total"] += result.get("processing_time", 0)
+            _metrics["last_duration_seconds"] = result.get("duration", 0)
+            _metrics["last_processing_seconds"] = result.get("processing_time", 0)
+            _metrics["last_realtime_factor"] = result.get("realtime_factor", 0)
+            snapshot = dict(_metrics)
+        _save_metrics(snapshot)  # I/O outside lock (M3)
 
-        # Update status: idle with last completed info
-        with status_lock:
-            current_status["state"] = "idle"
-            current_status["stage"] = None
-            current_status["last_completed"] = {
-                "file": file.filename,
-                "finished_at": datetime.now().isoformat(),
-                "audio_duration_seconds": result.get("duration", 0),
-                "processing_time_seconds": result.get("processing_time", 0),
-            }
-            current_status["file"] = None
-            current_status["file_size_bytes"] = None
-            current_status["audio_duration_seconds"] = None
+        with _status_lock:
+            _status.update({
+                "state": "idle",
+                "stage": None,
+                "file": None,
+                "file_size_bytes": None,
+                "last_completed": {
+                    "file": filename,
+                    "finished_at": datetime.now().isoformat(),
+                    "audio_duration_seconds": result.get("duration", 0),
+                    "processing_time_seconds": result.get("processing_time", 0),
+                },
+            })
 
         return jsonify(result)
 
-    except Exception as e:
-        logger.error(f"Transcription failed: {e}", exc_info=True)
-        with metrics_lock:
-            metrics["currently_processing"] = 0
-            metrics["transcriptions_failed"] += 1
-            save_metrics()  # Persist counters
+    except Exception as exc:
+        logger.error("Transcription failed for '%s': %s", filename, exc, exc_info=True)
 
-        # Log error details for Loki
-        log_error(file.filename if file else "unknown", str(e))
+        with _metrics_lock:
+            _metrics["currently_processing"] = 0
+            _metrics["transcriptions_failed"] += 1
+            snapshot = dict(_metrics)
+        _save_metrics(snapshot)
 
-        # Update status: error
-        with status_lock:
-            current_status["state"] = "error"
-            current_status["stage"] = None
-            current_status["error"] = str(e)
+        _log_error(filename, str(exc))
 
-        return jsonify({"error": str(e)}), 500
+        with _status_lock:
+            _status.update({
+                "state": "error",
+                "stage": None,
+                "error": str(exc),
+            })
+
+        return jsonify({"error": str(exc)}), 500
 
     finally:
-        # Cleanup temp file
-        try:
-            if temp_path.exists():
-                temp_path.unlink()
-            os.rmdir(temp_dir)
-        except Exception as e:
-            logger.warning(f"Cleanup failed: {e}")
+        # Release the concurrency guard *before* temp cleanup so the next
+        # request is not delayed by disk I/O.
+        _transcribe_semaphore.release()
+
+        # Always clean up temp directory (M1)
+        shutil.rmtree(temp_dir, ignore_errors=True)
 
 
-@app.route('/status', methods=['GET'])
-def status():
-    """Detailed current state for dashboards - always responds quickly"""
-    with status_lock:
-        state = current_status["state"]
-        response = {"state": state}
-
-        if state == "idle":
-            # Include last completed info
-            if current_status["last_completed"]:
-                response["last_completed"] = current_status["last_completed"]
-            # Include totals
-            with metrics_lock:
-                response["totals"] = {
-                    "transcriptions": metrics["transcriptions_total"],
-                    "failed": metrics["transcriptions_failed"],
-                    "audio_seconds": metrics["audio_seconds_total"],
-                }
-
-        elif state == "receiving":
-            response["file"] = current_status["file"]
-            response["bytes_received"] = current_status["bytes_received"]
-            response["bytes_total"] = current_status["bytes_total"]
-            response["started_at"] = current_status["started_at"]
-
-        elif state == "processing":
-            response["stage"] = current_status["stage"]
-            response["file"] = current_status["file"]
-            response["file_size_bytes"] = current_status["file_size_bytes"]
-            response["started_at"] = current_status["started_at"]
-
-        elif state == "error":
-            response["file"] = current_status["file"]
-            response["error"] = current_status["error"]
-
-    return jsonify(response)
-
-
-@app.route('/metrics', methods=['GET'])
-def prometheus_metrics():
-    """Prometheus metrics endpoint - counter metrics only (no GPU/CUDA calls)"""
+@app.route("/metrics", methods=["GET"])
+def prometheus_metrics() -> Response:
+    """Prometheus text-format metrics endpoint."""
     info = get_system_info()
 
-    # Get current stage and upload info
-    with status_lock:
-        state = current_status.get("state", "idle")
-        stage = current_status.get("stage")
-        upload_bytes_received = current_status.get("bytes_received") or 0
-        upload_bytes_total = current_status.get("bytes_total") or 0
-        current_file_bytes = current_status.get("file_size_bytes") or 0
+    with _status_lock:
+        state = _status.get("state", "idle")
+        stage = _status.get("stage")
+        upload_recv = _status.get("bytes_received") or 0
+        upload_total = _status.get("bytes_total") or 0
+        current_file_bytes = _status.get("file_size_bytes") or 0
 
-    # Stage: 0=idle, 1=receiving, 2=loading, 3=transcribing, 4=aligning, 5=diarizing
+    stage_map = {"loading": 2, "transcribing": 3, "aligning": 4, "diarizing": 5}
     if state == "receiving":
         stage_num = 1
     elif state == "processing":
-        stage_map = {"loading": 2, "transcribing": 3, "aligning": 4, "diarizing": 5}
-        stage_num = stage_map.get(stage, 2)
+        stage_num = stage_map.get(stage or "", 2)
     else:
-        stage_num = 0  # idle
+        stage_num = 0
 
-    with metrics_lock:
-        uptime = time.time() - metrics["start_time"]
+    uptime = time.time() - _server_start_time
 
-        lines = [
-            "# HELP whisper_server_info Whisper server information",
-            "# TYPE whisper_server_info gauge",
-            f'whisper_server_info{{model="{info.get("model", "unknown")}",device="{info.get("device", "unknown")}",gpu="{info.get("gpu", "none")}"}} 1',
+    with _metrics_lock:
+        m = dict(_metrics)
+
+    lines = [
+        "# HELP whisper_server_info Server info",
+        "# TYPE whisper_server_info gauge",
+        f'whisper_server_info{{model="{info.get("model","unknown")}",device="{info.get("device","unknown")}",gpu="{info.get("gpu","none")}"}} 1',
+        "",
+        "# HELP whisper_server_uptime_seconds Server uptime",
+        "# TYPE whisper_server_uptime_seconds gauge",
+        f"whisper_server_uptime_seconds {uptime:.2f}",
+        "",
+        "# HELP whisper_transcriptions_total Completed transcriptions",
+        "# TYPE whisper_transcriptions_total counter",
+        f"whisper_transcriptions_total {m['transcriptions_total']}",
+        "",
+        "# HELP whisper_transcriptions_failed_total Failed transcriptions",
+        "# TYPE whisper_transcriptions_failed_total counter",
+        f"whisper_transcriptions_failed_total {m['transcriptions_failed']}",
+        "",
+        "# HELP whisper_audio_seconds_total Total audio seconds processed",
+        "# TYPE whisper_audio_seconds_total counter",
+        f"whisper_audio_seconds_total {m['audio_seconds_total']:.2f}",
+        "",
+        "# HELP whisper_processing_seconds_total Total processing seconds",
+        "# TYPE whisper_processing_seconds_total counter",
+        f"whisper_processing_seconds_total {m['processing_seconds_total']:.2f}",
+        "",
+        "# HELP whisper_currently_processing 1 if a transcription is in progress",
+        "# TYPE whisper_currently_processing gauge",
+        f"whisper_currently_processing {m['currently_processing']}",
+        "",
+        "# HELP whisper_current_stage Current stage (0=idle,1=receiving,2=loading,3=transcribing,4=aligning,5=diarizing)",
+        "# TYPE whisper_current_stage gauge",
+        f"whisper_current_stage {stage_num}",
+        "",
+        "# HELP whisper_upload_bytes_received Bytes received during upload",
+        "# TYPE whisper_upload_bytes_received gauge",
+        f"whisper_upload_bytes_received {upload_recv}",
+        "",
+        "# HELP whisper_upload_bytes_total Expected upload size",
+        "# TYPE whisper_upload_bytes_total gauge",
+        f"whisper_upload_bytes_total {upload_total}",
+        "",
+        "# HELP whisper_current_file_bytes Size of file being processed",
+        "# TYPE whisper_current_file_bytes gauge",
+        f"whisper_current_file_bytes {current_file_bytes}",
+        "",
+        "# HELP whisper_last_realtime_factor RTF of last transcription",
+        "# TYPE whisper_last_realtime_factor gauge",
+        f"whisper_last_realtime_factor {m['last_realtime_factor']:.2f}",
+        "",
+        "# HELP whisper_last_duration_seconds Duration of last file",
+        "# TYPE whisper_last_duration_seconds gauge",
+        f"whisper_last_duration_seconds {m['last_duration_seconds']:.2f}",
+        "",
+        "# HELP whisper_last_processing_seconds Processing time of last file",
+        "# TYPE whisper_last_processing_seconds gauge",
+        f"whisper_last_processing_seconds {m['last_processing_seconds']:.2f}",
+        "",
+    ]
+
+    vram_total_bytes = info.get("vram_total_bytes")
+    vram_used_bytes = info.get("vram_used_bytes")
+    if vram_total_bytes and vram_used_bytes:
+        lines += [
+            "# HELP whisper_vram_total_bytes Total GPU VRAM",
+            "# TYPE whisper_vram_total_bytes gauge",
+            f"whisper_vram_total_bytes {vram_total_bytes}",
             "",
-            "# HELP whisper_server_uptime_seconds Server uptime in seconds",
-            "# TYPE whisper_server_uptime_seconds counter",
-            f"whisper_server_uptime_seconds {uptime:.2f}",
-            "",
-            "# HELP whisper_transcriptions_total Total transcriptions completed",
-            "# TYPE whisper_transcriptions_total counter",
-            f"whisper_transcriptions_total {metrics['transcriptions_total']}",
-            "",
-            "# HELP whisper_transcriptions_failed_total Total transcriptions failed",
-            "# TYPE whisper_transcriptions_failed_total counter",
-            f"whisper_transcriptions_failed_total {metrics['transcriptions_failed']}",
-            "",
-            "# HELP whisper_audio_seconds_total Total audio seconds processed",
-            "# TYPE whisper_audio_seconds_total counter",
-            f"whisper_audio_seconds_total {metrics['audio_seconds_total']:.2f}",
-            "",
-            "# HELP whisper_processing_seconds_total Total processing seconds",
-            "# TYPE whisper_processing_seconds_total counter",
-            f"whisper_processing_seconds_total {metrics['processing_seconds_total']:.2f}",
-            "",
-            "# HELP whisper_currently_processing Number of files currently being processed",
-            "# TYPE whisper_currently_processing gauge",
-            f"whisper_currently_processing {metrics['currently_processing']}",
-            "",
-            "# HELP whisper_current_stage Current stage (0=idle,1=receiving,2=loading,3=transcribing,4=aligning,5=diarizing)",
-            "# TYPE whisper_current_stage gauge",
-            f"whisper_current_stage {stage_num}",
-            "",
-            "# HELP whisper_upload_bytes_received Bytes received during current upload",
-            "# TYPE whisper_upload_bytes_received gauge",
-            f"whisper_upload_bytes_received {upload_bytes_received}",
-            "",
-            "# HELP whisper_upload_bytes_total Total bytes expected for current upload",
-            "# TYPE whisper_upload_bytes_total gauge",
-            f"whisper_upload_bytes_total {upload_bytes_total}",
-            "",
-            "# HELP whisper_current_file_bytes Size of file currently being processed",
-            "# TYPE whisper_current_file_bytes gauge",
-            f"whisper_current_file_bytes {current_file_bytes}",
-            "",
-            "# HELP whisper_last_realtime_factor Realtime factor of last transcription",
-            "# TYPE whisper_last_realtime_factor gauge",
-            f"whisper_last_realtime_factor {metrics['last_realtime_factor']:.2f}",
-            "",
-            "# HELP whisper_last_duration_seconds Duration of last transcribed file",
-            "# TYPE whisper_last_duration_seconds gauge",
-            f"whisper_last_duration_seconds {metrics['last_duration_seconds']:.2f}",
-            "",
-            "# HELP whisper_last_processing_seconds Processing time of last transcription",
-            "# TYPE whisper_last_processing_seconds gauge",
-            f"whisper_last_processing_seconds {metrics['last_processing_seconds']:.2f}",
+            "# HELP whisper_vram_used_bytes GPU VRAM in use",
+            "# TYPE whisper_vram_used_bytes gauge",
+            f"whisper_vram_used_bytes {vram_used_bytes}",
             "",
         ]
-
-    # Add VRAM metrics if available (from get_system_info)
-    vram_total = info.get("vram_total", "").replace("GB", "")
-    vram_free = info.get("vram_free", "").replace("GB", "")
-    if vram_total and vram_free:
-        try:
-            vram_total_gb = float(vram_total)
-            vram_free_gb = float(vram_free)
-            vram_used_gb = vram_total_gb - vram_free_gb
-            lines.extend([
-                "# HELP whisper_vram_total_bytes Total GPU VRAM in bytes",
-                "# TYPE whisper_vram_total_bytes gauge",
-                f"whisper_vram_total_bytes {vram_total_gb * 1024**3:.0f}",
-                "",
-                "# HELP whisper_vram_used_bytes GPU VRAM currently used in bytes",
-                "# TYPE whisper_vram_used_bytes gauge",
-                f"whisper_vram_used_bytes {vram_used_gb * 1024**3:.0f}",
-                "",
-            ])
-        except ValueError:
-            pass  # Skip if parsing fails
 
     return Response("\n".join(lines) + "\n", mimetype="text/plain")
 
 
-if __name__ == '__main__':
-    logger.info("Starting Whisper Transcription Server...")
-    info = get_system_info()
-    logger.info(f"System: {info}")
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
 
-    # Run server with threading enabled
-    # /health, /status, /metrics stay responsive during transcription
-    app.run(
-        host='0.0.0.0',
-        port=9000,
-        threaded=True
-    )
+if __name__ == "__main__":
+    logger.info("Starting Whisper Transcription Server")
+    logger.info("System info: %s", get_system_info())
+    app.run(host="0.0.0.0", port=9000, threaded=True)

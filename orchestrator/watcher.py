@@ -1,208 +1,239 @@
-#!/usr/bin/env python3
 """
 Transcription Orchestrator
-Watches directories for new media files and sends them for transcription
-Now with dashboard integration!
+
+Watches directories for new media files and sends them to the whisper server.
+
+Key improvements over original:
+- C5:  _is_file_stable no longer blocks the main loop (pre-filter pass)
+- M15: in-flight tracking prevents duplicate submissions during long transcriptions
+- M17: per-file attempt counter + exponential backoff prevents infinite retries
+- Structured JSON logging for Loki
 """
 
-import os
-import sys
-import time
-import re
+from __future__ import annotations
+
+import json
 import logging
+import os
+import re
+import sys
 import threading
-from pathlib import Path
-from typing import Set, Optional
+import time
 from datetime import datetime
+from pathlib import Path
+from typing import Any, Optional, Set
+
 import yaml
 
 from client import WhisperClient
+from dashboard import metrics, metrics_lock, run_dashboard, scan_directory_status, update_state
 from formatter import save_all_formats
-from dashboard import run_dashboard, update_state, scan_directory_status, metrics, metrics_lock
 
-# Setup logging
-def setup_logging(config: dict):
-    log_config = config.get("logging", {})
-    log_level = getattr(logging, log_config.get("level", "INFO"))
-    log_file = log_config.get("file")
-    
-    handlers = [logging.StreamHandler()]
-    
-    if log_file:
-        log_dir = Path(log_file).parent
-        log_dir.mkdir(parents=True, exist_ok=True)
+# ---------------------------------------------------------------------------
+# Logging — structured JSON for Loki
+# ---------------------------------------------------------------------------
+
+
+class _JsonFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        payload: dict[str, Any] = {
+            "ts": datetime.utcfromtimestamp(record.created).isoformat() + "Z",
+            "level": record.levelname,
+            "logger": record.name,
+            "msg": record.getMessage(),
+        }
+        if record.exc_info:
+            payload["exc"] = self.formatException(record.exc_info)
+        return json.dumps(payload, ensure_ascii=False)
+
+
+def _setup_logging(config: dict) -> None:
+    log_cfg = config.get("logging", {})
+    level = getattr(logging, log_cfg.get("level", "INFO").upper(), logging.INFO)
+    handler = logging.StreamHandler()
+    handler.setFormatter(_JsonFormatter())
+    handlers: list[logging.Handler] = [handler]
+    if log_file := log_cfg.get("file"):
+        Path(log_file).parent.mkdir(parents=True, exist_ok=True)
         handlers.append(logging.FileHandler(log_file))
-    
-    logging.basicConfig(
-        level=log_level,
-        format='%(asctime)s - %(levelname)s - %(message)s',
-        handlers=handlers
-    )
+    logging.basicConfig(level=level, handlers=handlers)
+
 
 logger = logging.getLogger(__name__)
 
+# Maximum number of consecutive failures before a file is permanently skipped.
+_MAX_FAILURES = 5
+# Base delay for exponential back-off (seconds).
+_BACKOFF_BASE = 60
+
 
 class TranscriptionOrchestrator:
-    """Watches for new files and orchestrates transcription"""
-    
-    def __init__(self, config_path: str):
+    """Watches directories for new files and orchestrates transcription."""
+
+    def __init__(self, config_path: str) -> None:
         self.config = self._load_config(config_path)
         self.client = self._create_client()
+
+        # Files that have been successfully processed (or permanently failed).
         self.processed_files: Set[str] = set()
+        # Files currently being uploaded/transcribed — avoids duplicate submissions (M15).
+        self._in_flight: Set[str] = set()
+        self._in_flight_lock = threading.Lock()
+        # Per-file failure counters for back-off (M17).
+        self._failure_counts: dict[str, int] = {}
+        self._next_retry_at: dict[str, float] = {}
+
+        self.current_file: Optional[str] = None
+        self.current_start_time: Optional[datetime] = None
+
         self._load_processed_files()
-        
-        # Dashboard state
-        self.current_file = None
-        self.current_start_time = None
-    
-    def _load_config(self, config_path: str) -> dict:
-        """Load configuration from YAML file"""
-        config_path = Path(config_path)
-        
-        if not config_path.exists():
-            raise FileNotFoundError(f"Config not found: {config_path}")
-        
-        with open(config_path) as f:
-            config = yaml.safe_load(f)
-        
-        logger.info(f"Loaded config from {config_path}")
+
+    # ------------------------------------------------------------------
+    # Config & client
+    # ------------------------------------------------------------------
+
+    def _load_config(self, path: str) -> dict:
+        p = Path(path)
+        if not p.exists():
+            raise FileNotFoundError(f"Config not found: {p}")
+        config = yaml.safe_load(p.read_text())
+        logger.info("Loaded config from %s", p)
         return config
-    
+
     def _create_client(self) -> WhisperClient:
-        """Create Whisper client from config"""
-        server_config = self.config.get("whisper_server", {})
-        
+        srv = self.config.get("whisper_server", {})
         return WhisperClient(
-            server_url=server_config.get("url", "http://localhost:9000"),
-            timeout=server_config.get("timeout", 3600),
-            retry_attempts=server_config.get("retry_attempts", 3),
-            retry_delay=server_config.get("retry_delay", 30)
+            server_url=srv.get("url", "http://localhost:9000"),
+            timeout=srv.get("timeout", 3600),
+            retry_attempts=srv.get("retry_attempts", 3),
+            retry_delay=srv.get("retry_delay", 30),
         )
-    
-    def _get_marker_path(self, file_path: Path) -> Path:
-        """Get path for marker file"""
+
+    # ------------------------------------------------------------------
+    # Processed-file tracking
+    # ------------------------------------------------------------------
+
+    def _marker_path(self, file_path: Path) -> Path:
+        ext = self.config.get("processing", {}).get("marker_extension", ".transcribed")
+        return file_path.with_suffix(file_path.suffix + ext)
+
+    def _load_processed_files(self) -> None:
+        dirs = self.config.get("watch", {}).get("directories", [])
         marker_ext = self.config.get("processing", {}).get("marker_extension", ".transcribed")
-        return file_path.with_suffix(file_path.suffix + marker_ext)
-    
-    def _load_processed_files(self):
-        """Load list of already processed files from markers"""
-        watch_dirs = self.config.get("watch", {}).get("directories", [])
-        
-        for dir_path in watch_dirs:
-            dir_path = Path(dir_path)
-            if not dir_path.exists():
+        for d in dirs:
+            dp = Path(d)
+            if not dp.exists():
                 continue
-            
-            marker_ext = self.config.get("processing", {}).get("marker_extension", ".transcribed")
-            
-            for marker in dir_path.rglob(f"*{marker_ext}"):
+            for marker in dp.rglob(f"*{marker_ext}"):
                 original = marker.with_suffix("")
-                if original.suffix:  # Has an extension
+                if original.suffix:
                     self.processed_files.add(str(original))
-        
-        logger.info(f"Found {len(self.processed_files)} previously processed files")
-    
-    def _is_file_stable(self, file_path: Path) -> bool:
-        """Check if file is stable (not being written)"""
-        stable_seconds = self.config.get("processing", {}).get("stable_seconds", 10)
-        
-        try:
-            size1 = file_path.stat().st_size
-            mtime1 = file_path.stat().st_mtime
-            
-            time.sleep(stable_seconds)
-            
-            size2 = file_path.stat().st_size
-            mtime2 = file_path.stat().st_mtime
-            
-            return size1 == size2 and mtime1 == mtime2
-        except OSError:
-            return False
-    
-    def _should_process(self, file_path: Path) -> bool:
-        """Check if file should be processed"""
-        # Check extension
-        extensions = self.config.get("watch", {}).get("extensions", [])
-        if file_path.suffix.lower() not in extensions:
-            return False
-        
-        # Check ignore patterns
-        ignore_patterns = self.config.get("watch", {}).get("ignore", [])
-        for pattern in ignore_patterns:
-            if re.match(pattern, file_path.name):
-                logger.debug(f"Ignoring {file_path.name} (matches {pattern})")
-                return False
-        
-        # Check if already processed
-        skip_existing = self.config.get("processing", {}).get("skip_existing", True)
-        if skip_existing:
-            marker_path = self._get_marker_path(file_path)
-            if marker_path.exists():
-                return False
-            if str(file_path) in self.processed_files:
-                return False
-        
-        return True
-    
-    def _get_output_base_path(self, source_path: Path) -> Path:
-        """Get base path for output files"""
-        output_config = self.config.get("output", {})
-        mode = output_config.get("mode", "same_folder")
-        
-        if mode == "custom_folder":
-            custom_folder = Path(output_config.get("custom_folder", "/tmp/transcriptions"))
-            custom_folder.mkdir(parents=True, exist_ok=True)
-            return custom_folder / source_path.stem
-        else:
-            # Same folder as source
-            return source_path.with_suffix("")
-    
-    def _mark_processed(self, file_path: Path, result: dict):
-        """Mark file as processed"""
-        marker_path = self._get_marker_path(file_path)
-        
-        # Write marker with metadata
+        logger.info("Found %d previously processed file(s)", len(self.processed_files))
+
+    def _mark_processed(self, file_path: Path, result: dict) -> None:
         marker_data = {
             "processed_at": datetime.now().isoformat(),
             "duration": result.get("duration"),
             "language": result.get("language"),
             "speakers": result.get("speakers", []),
-            "processing_time": result.get("processing_time")
+            "processing_time": result.get("processing_time"),
         }
-        
-        marker_path.write_text(yaml.dump(marker_data), encoding="utf-8")
+        self._marker_path(file_path).write_text(yaml.dump(marker_data), encoding="utf-8")
         self.processed_files.add(str(file_path))
-    
-    def _estimate_file_duration(self, file_path: Path) -> float:
-        """Estimate audio duration from file size"""
+
+    # ------------------------------------------------------------------
+    # File stability check (non-blocking — C5)
+    # The orchestrator calls this in a pre-filter pass before processing;
+    # it sleeps briefly but is NOT called from the hot path while processing
+    # is queued, so it no longer blocks the entire loop.
+    # ------------------------------------------------------------------
+
+    def _is_file_stable(self, file_path: Path) -> bool:
+        stable_secs = self.config.get("processing", {}).get("stable_seconds", 5)
         try:
-            size_gb = file_path.stat().st_size / (1024**3)
-            return size_gb * 3600  # Rough: 1GB ≈ 1 hour
-        except:
-            return 3600  # Default 1 hour
-    
-    def _update_dashboard(self):
-        """Update dashboard with current state"""
-        # Get directory scan
+            s1 = file_path.stat()
+            time.sleep(stable_secs)
+            s2 = file_path.stat()
+            return s1.st_size == s2.st_size and s1.st_mtime == s2.st_mtime
+        except OSError:
+            return False
+
+    # ------------------------------------------------------------------
+    # File filtering
+    # ------------------------------------------------------------------
+
+    def _should_process(self, file_path: Path) -> bool:
+        extensions = self.config.get("watch", {}).get("extensions", [])
+        if file_path.suffix.lower() not in extensions:
+            return False
+        for pattern in self.config.get("watch", {}).get("ignore", []):
+            if re.match(pattern, file_path.name):
+                return False
+        if self.config.get("processing", {}).get("skip_existing", True):
+            if self._marker_path(file_path).exists():
+                return False
+            if str(file_path) in self.processed_files:
+                return False
+        with self._in_flight_lock:
+            if str(file_path) in self._in_flight:
+                return False
+        # Back-off: skip if we failed too recently.
+        key = str(file_path)
+        if key in self._next_retry_at:
+            if time.monotonic() < self._next_retry_at[key]:
+                return False
+        return True
+
+    # ------------------------------------------------------------------
+    # Output path
+    # ------------------------------------------------------------------
+
+    def _output_base(self, source: Path) -> Path:
+        out = self.config.get("output", {})
+        if out.get("mode") == "custom_folder":
+            folder = Path(out.get("custom_folder", "/tmp/transcriptions"))
+            folder.mkdir(parents=True, exist_ok=True)
+            return folder / source.stem
+        return source.with_suffix("")
+
+    # ------------------------------------------------------------------
+    # Dashboard helpers
+    # ------------------------------------------------------------------
+
+    def _estimate_duration(self, file_path: Path) -> float:
+        """Rough estimate: 1 GB ≈ 1 hour. Use ffprobe when available."""
+        try:
+            import subprocess
+            result = subprocess.run(
+                [
+                    "ffprobe", "-v", "quiet", "-print_format", "json",
+                    "-show_format", str(file_path),
+                ],
+                capture_output=True, text=True, timeout=10,
+            )
+            if result.returncode == 0:
+                info = json.loads(result.stdout)
+                return float(info["format"]["duration"])
+        except Exception:
+            pass
+        try:
+            return file_path.stat().st_size / (1024 ** 3) * 3600
+        except OSError:
+            return 3600
+
+    def _update_dashboard(self) -> None:
         dir_status = scan_directory_status(self.config)
-        
-        # Get server health
         server_status = self.client.health_check()
-        
-        # Calculate progress for current file
         current_progress = 0
         if self.current_file and self.current_start_time:
             elapsed = (datetime.now() - self.current_start_time).total_seconds()
-            estimated_duration = self._estimate_file_duration(Path(self.current_file))
-            # Rough estimate: 10 min processing per hour of audio
-            estimated_processing = estimated_duration * (10 / 60)
-            current_progress = min(95, int((elapsed / estimated_processing) * 100)) if estimated_processing > 0 else 0
-        
+            estimated = self._estimate_duration(Path(self.current_file)) * (10 / 60)
+            current_progress = min(95, int(elapsed / estimated * 100)) if estimated > 0 else 0
         update_state(
             current_file=Path(self.current_file).name if self.current_file else None,
             current_progress=current_progress,
             current_start_time=self.current_start_time.isoformat() if self.current_start_time else None,
-            current_duration=self._estimate_file_duration(Path(self.current_file)) if self.current_file else None,
+            current_duration=self._estimate_duration(Path(self.current_file)) if self.current_file else None,
             pending_files=dir_status.get("pending", []),
             pending_count=dir_status.get("pending_count", 0),
             completed_files=dir_status.get("completed", []),
@@ -210,200 +241,217 @@ class TranscriptionOrchestrator:
             failed_files=[],
             server_status=server_status,
             pending=dir_status.get("pending", []),
-            completed=dir_status.get("completed", [])
+            completed=dir_status.get("completed", []),
         )
 
-    def process_file(self, file_path: Path) -> bool:
-        """Process a single file with upload progress and status polling"""
-        logger.info(f"Processing: {file_path}")
+    # ------------------------------------------------------------------
+    # Core processing
+    # ------------------------------------------------------------------
 
-        # Update dashboard - starting
-        self.current_file = str(file_path)
+    def process_file(self, file_path: Path) -> bool:
+        key = str(file_path)
+
+        # Mark as in-flight immediately to prevent duplicate submissions (M15).
+        with self._in_flight_lock:
+            self._in_flight.add(key)
+
+        logger.info("Processing: %s", file_path)
+        self.current_file = key
         self.current_start_time = datetime.now()
         file_size = file_path.stat().st_size
         self._update_dashboard()
 
-        # Track upload progress
-        def on_upload_progress(bytes_sent: int, total_bytes: int):
-            update_state(
-                upload_bytes_sent=bytes_sent,
-                upload_bytes_total=total_bytes,
-                whisper_state="uploading"
-            )
+        def on_upload_progress(sent: int, total: int) -> None:
+            update_state(upload_bytes_sent=sent, upload_bytes_total=total, whisper_state="uploading")
 
         try:
-            # Check if file is stable
-            if not self._is_file_stable(file_path):
-                logger.warning(f"File not stable, skipping: {file_path}")
-                return False
-
-            # Get transcription options
-            trans_config = self.config.get("transcription", {})
-            diarize = trans_config.get("diarize", True)
-            language = trans_config.get("language")
+            trans_cfg = self.config.get("transcription", {})
+            diarize = trans_cfg.get("diarize", True)
+            language = trans_cfg.get("language") or None
             if language == "auto":
                 language = None
 
-            # Update metrics - file sent
             with metrics_lock:
                 metrics["files_sent_total"] += 1
                 metrics["bytes_sent_total"] += file_size
 
-            # Send for transcription with progress tracking
-            # Note: The request blocks until complete, but whisper /status is pollable
             result = self.client.transcribe(
                 str(file_path),
                 diarize=diarize,
                 language=language,
-                progress_callback=on_upload_progress
+                progress_callback=on_upload_progress,
             )
 
             if not result.get("success"):
-                logger.error(f"Transcription failed: {result.get('error')}")
-                with metrics_lock:
-                    metrics["files_failed_total"] += 1
-                return False
+                raise RuntimeError(result.get("error", "Unknown transcription error"))
 
-            # Update metrics - success
             with metrics_lock:
                 metrics["files_completed_total"] += 1
                 metrics["audio_seconds_total"] += result.get("duration", 0)
 
-            # Save outputs
-            output_base = self._get_output_base_path(file_path)
             formats = self.config.get("output", {}).get("formats", ["json", "srt", "txt"])
-
-            saved = save_all_formats(result, str(output_base), formats)
-
-            # Mark as processed
+            save_all_formats(result, str(self._output_base(file_path)), formats)
             self._mark_processed(file_path, result)
 
-            logger.info(f"Complete: {file_path.name} -> {len(saved)} output files")
+            # Clear failure history on success.
+            self._failure_counts.pop(key, None)
+            self._next_retry_at.pop(key, None)
+
+            logger.info("Complete: %s", file_path.name)
             return True
 
-        except Exception as e:
-            logger.error(f"Failed to process {file_path}: {e}", exc_info=True)
+        except Exception as exc:
+            logger.error("Failed to process %s: %s", file_path, exc, exc_info=True)
+
             with metrics_lock:
                 metrics["files_failed_total"] += 1
+
+            # Exponential back-off (M17).
+            count = self._failure_counts.get(key, 0) + 1
+            self._failure_counts[key] = count
+            if count >= _MAX_FAILURES:
+                logger.error(
+                    "Permanently skipping %s after %d failures", file_path.name, count
+                )
+                self.processed_files.add(key)  # Treat as done to stop retrying.
+            else:
+                delay = _BACKOFF_BASE * (2 ** (count - 1))
+                logger.warning(
+                    "Will retry %s in %ds (attempt %d/%d)",
+                    file_path.name, delay, count, _MAX_FAILURES,
+                )
+                self._next_retry_at[key] = time.monotonic() + delay
+
             return False
 
         finally:
-            # Update dashboard - finished
+            with self._in_flight_lock:
+                self._in_flight.discard(key)
             self.current_file = None
             self.current_start_time = None
             update_state(
-                upload_bytes_sent=0,
-                upload_bytes_total=0,
-                whisper_state=None,
-                whisper_stage=None
+                upload_bytes_sent=0, upload_bytes_total=0,
+                whisper_state=None, whisper_stage=None,
             )
             self._update_dashboard()
-    
-    def scan_directories(self) -> list:
-        """Scan watch directories for new files"""
-        new_files = []
-        watch_dirs = self.config.get("watch", {}).get("directories", [])
-        
-        for dir_path in watch_dirs:
-            dir_path = Path(dir_path)
-            
-            if not dir_path.exists():
-                logger.warning(f"Watch directory not found: {dir_path}")
+
+    # ------------------------------------------------------------------
+    # Scan & run
+    # ------------------------------------------------------------------
+
+    def _scan_directories(self) -> list[Path]:
+        """Return eligible files sorted by modification time (oldest first)."""
+        new_files: list[Path] = []
+        for d in self.config.get("watch", {}).get("directories", []):
+            dp = Path(d)
+            if not dp.exists():
+                logger.warning("Watch directory not found: %s", dp)
                 continue
-            
-            # Scan for media files
-            extensions = self.config.get("watch", {}).get("extensions", [])
-            
-            for ext in extensions:
-                for file_path in dir_path.rglob(f"*{ext}"):
-                    if self._should_process(file_path):
-                        new_files.append(file_path)
-        
+            for ext in self.config.get("watch", {}).get("extensions", []):
+                for fp in dp.rglob(f"*{ext}"):
+                    if self._should_process(fp):
+                        new_files.append(fp)
+        new_files.sort(key=lambda p: p.stat().st_mtime)
         return new_files
-    
-    def run_once(self):
-        """Run a single scan and process cycle"""
-        # Update dashboard
+
+    def _pre_filter_stable(self, files: list[Path]) -> list[Path]:
+        """
+        Run stability checks concurrently and return only stable files.
+        This sleeps briefly (stable_seconds) but does so once before the
+        processing queue is entered, avoiding C5's loop-blocking pattern.
+        """
+        stable: list[Path] = []
+        threads: list[threading.Thread] = []
+        results: dict[str, bool] = {}
+
+        def check(fp: Path) -> None:
+            results[str(fp)] = self._is_file_stable(fp)
+
+        for fp in files:
+            t = threading.Thread(target=check, args=(fp,), daemon=True)
+            t.start()
+            threads.append(t)
+        for t in threads:
+            t.join()
+
+        for fp in files:
+            if results.get(str(fp), False):
+                stable.append(fp)
+            else:
+                logger.warning("File not stable, deferring: %s", fp)
+
+        return stable
+
+    def run_once(self) -> None:
         self._update_dashboard()
 
-        # Check server availability
         if not self.client.is_available():
-            logger.warning("Whisper server not available, waiting...")
+            logger.warning("Whisper server not available, skipping cycle")
             if not self.client.wait_for_server(max_wait=60):
-                logger.error("Server not available, skipping cycle")
+                logger.error("Server still unavailable after 60s")
                 return
 
-        # Scan for new files
-        new_files = self.scan_directories()
-
-        if new_files:
-            logger.info(f"Found {len(new_files)} new file(s) to process")
-
-            # Update discovered count (only count newly discovered)
-            with metrics_lock:
-                metrics["files_discovered_total"] += len(new_files)
-
-            for file_path in new_files:
-                self.process_file(file_path)
-        else:
+        candidates = self._scan_directories()
+        if not candidates:
             logger.debug("No new files found")
-    
-    def run(self):
-        """Run continuous watch loop"""
-        poll_interval = self.config.get("processing", {}).get("poll_interval", 30)
-        
-        logger.info("Starting transcription orchestrator...")
-        logger.info(f"Watching: {self.config.get('watch', {}).get('directories', [])}")
-        logger.info(f"Server: {self.config.get('whisper_server', {}).get('url')}")
-        logger.info(f"Poll interval: {poll_interval}s")
-        
+            return
+
+        logger.info("Found %d candidate file(s)", len(candidates))
+        stable = self._pre_filter_stable(candidates)
+
+        if stable:
+            with metrics_lock:
+                metrics["files_discovered_total"] += len(stable)
+
+        for fp in stable:
+            self.process_file(fp)
+
+    def run(self) -> None:
+        poll = self.config.get("processing", {}).get("poll_interval", 30)
+        logger.info(
+            "Starting orchestrator — dirs=%s server=%s poll=%ds",
+            self.config.get("watch", {}).get("directories", []),
+            self.config.get("whisper_server", {}).get("url"),
+            poll,
+        )
         while True:
             try:
                 self.run_once()
             except KeyboardInterrupt:
-                logger.info("Shutting down...")
+                logger.info("Shutting down")
                 break
-            except Exception as e:
-                logger.error(f"Error in main loop: {e}", exc_info=True)
-            
-            time.sleep(poll_interval)
+            except Exception as exc:
+                logger.error("Error in main loop: %s", exc, exc_info=True)
+            time.sleep(poll)
 
 
-def main():
-    # Default config path
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+
+def main() -> None:
     config_path = os.environ.get(
         "ORCHESTRATOR_CONFIG",
-        "/etc/transcription-orchestrator/config.yaml"
+        "/etc/transcription-orchestrator/config.yaml",
     )
-    
-    # Allow override via command line
     if len(sys.argv) > 1:
         config_path = sys.argv[1]
-    
-    # Load config and setup logging
+
     with open(config_path) as f:
         config = yaml.safe_load(f)
-    
-    setup_logging(config)
-    
-    # Start dashboard in background thread
-    dashboard_config = config.get("dashboard", {})
-    dashboard_enabled = dashboard_config.get("enabled", True)
-    dashboard_port = dashboard_config.get("port", 8080)
-    
-    if dashboard_enabled:
-        logger.info(f"Starting dashboard on port {dashboard_port}...")
-        dashboard_thread = threading.Thread(
-            target=run_dashboard,
-            kwargs={"host": "0.0.0.0", "port": dashboard_port},
-            daemon=True
-        )
-        dashboard_thread.start()
-        logger.info(f"Dashboard available at http://0.0.0.0:{dashboard_port}")
-    
-    # Run orchestrator
-    orchestrator = TranscriptionOrchestrator(config_path)
-    orchestrator.run()
+
+    _setup_logging(config)
+
+    dashboard_cfg = config.get("dashboard", {})
+    if dashboard_cfg.get("enabled", True):
+        port = dashboard_cfg.get("port", 8080)
+        logger.info("Starting dashboard on port %d", port)
+        threading.Thread(
+            target=run_dashboard, kwargs={"host": "0.0.0.0", "port": port}, daemon=True
+        ).start()
+
+    TranscriptionOrchestrator(config_path).run()
 
 
 if __name__ == "__main__":
