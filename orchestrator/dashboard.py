@@ -90,6 +90,7 @@ class DashboardState:
         self.lock = threading.Lock()
         self._state = {
             "current_file": None,
+            "current_job_id": None,  # v2: Job ID from database
             "current_progress": 0,
             "current_start_time": None,
             "current_duration": None,
@@ -98,11 +99,14 @@ class DashboardState:
             "failed_files": [],
             "server_status": {},
             "last_update": None,
-            # New fields for upload/processing tracking
+            # Upload/processing tracking
             "upload_bytes_sent": 0,
             "upload_bytes_total": 0,
             "whisper_state": None,    # idle | receiving | processing
             "whisper_stage": None,    # loading | transcribing | aligning | diarizing
+            # v2: Database queue stats
+            "queue_stats": None,      # {pending, processing, completed, failed, cancelled}
+            "database_available": False,
         }
 
     def update(self, **kwargs):

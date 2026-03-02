@@ -1,0 +1,7 @@
+# Shared module requirements
+
+# Database ORM
+sqlalchemy>=2.0.0
+
+# PostgreSQL driver
+psycopg2-binary>=2.9.9

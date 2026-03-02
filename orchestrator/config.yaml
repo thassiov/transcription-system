@@ -1,5 +1,16 @@
 # Transcription Orchestrator Configuration
 
+# v2: Database settings (optional - falls back to in-memory if unavailable)
+# Can also be set via environment variables:
+#   DATABASE_URL, POSTGRES_HOST, POSTGRES_PORT, POSTGRES_DB, POSTGRES_USER, POSTGRES_PASSWORD
+database:
+  enabled: true
+  host: "postgres.grid.local"
+  port: 5432
+  name: "transcription"
+  user: "transcription"
+  # password: loaded from ~/.config/grid/credentials.env or POSTGRES_PASSWORD env var
+
 # Whisper Server (Gaming PC)
 whisper_server:
   url: "http://192.168.1.XXX:9000"  # <-- Change to your gaming PC IP

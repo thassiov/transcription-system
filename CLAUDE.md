@@ -2,28 +2,38 @@
 
 A self-hosted system for automatically transcribing meeting recordings with speaker diarization.
 
-## Architecture
+## Architecture (v2)
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│ PROXMOX LXC (orchestrator)                                      │
+│                         PostgreSQL                               │
+│                     (postgres.grid.local)                        │
 │                                                                 │
-│  • Watches Copyparty folder for new recordings                  │
-│  • Sends files to Gaming PC for transcription                   │
-│  • Saves results (.json, .srt, .txt, .vtt)                     │
-│  • Web dashboard on port 8080                                   │
-└─────────────────────────────────────────────────────────────────┘
-                              │
-                              │ HTTP :9000
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│ GAMING PC (Windows + GTX 1650 4GB)                              │
-│                                                                 │
-│  • WhisperX + small model                                       │
-│  • Speaker diarization (pyannote)                               │
-│  • REST API for transcription                                   │
-└─────────────────────────────────────────────────────────────────┘
+│  jobs table = THE QUEUE (FOR UPDATE SKIP LOCKED)                │
+│  workers, settings tables                                        │
+└──────────────────────────────┬──────────────────────────────────┘
+                               │
+          ┌────────────────────┴────────────────────┐
+          │                                         │
+          ▼                                         ▼
+┌─────────────────────────────────────┐   ┌─────────────────────────────────────┐
+│ PROXMOX LXC (orchestrator)          │   │ GAMING PC (worker)                   │
+│                                     │   │                                      │
+│  • Watches directories              │   │  • WhisperX + small model            │
+│  • Creates jobs in PostgreSQL       │   │  • Speaker diarization (pyannote)    │
+│  • Sends files via HTTP (for now)   │   │  • REST API for transcription        │
+│  • Web dashboard on port 8080       │   │  • Polls PostgreSQL for jobs (v2)    │
+│  • Prometheus metrics               │   │  • Prometheus metrics                │
+└─────────────────────────────────────┘   └─────────────────────────────────────┘
 ```
+
+**v2 Features:**
+- PostgreSQL-backed job queue (persists across restarts)
+- Checksum-based deduplication (no re-processing duplicates)
+- Structured JSON logging (Loki-compatible)
+- Prometheus metrics for observability
+- Model TTL keep-warm (faster consecutive jobs)
+- Graceful fallback to in-memory tracking if DB unavailable
 
 ## Directory Structure
 
@@ -32,24 +42,43 @@ transcription-system/
 ├── CLAUDE.md                    # This file - instructions for Claude Code
 ├── README.md                    # User setup instructions
 │
+├── shared/                      # Shared database modules (v2)
+│   ├── __init__.py              # Package exports
+│   ├── db.py                    # PostgreSQL connection & session management
+│   ├── models.py                # SQLAlchemy models (Job, Worker, Setting)
+│   ├── jobs.py                  # Job queue operations (create, claim, complete)
+│   ├── schema.sql               # Database schema (tables, views, indexes)
+│   └── requirements.txt         # SQLAlchemy, psycopg2-binary
+│
 ├── whisper-server/              # → Deploy on Windows Gaming PC
-│   ├── server.py                # Flask API server
-│   ├── transcribe.py            # WhisperX transcription logic
+│   ├── server.py                # Flask API server (structured logging, metrics)
+│   ├── transcribe.py            # WhisperX transcription (model TTL, OOM recovery)
 │   ├── requirements.txt
 │   ├── install.bat              # One-click Windows installer
 │   ├── run.bat                  # Start server
 │   └── install-service.bat      # Install as Windows service
 │
-└── orchestrator/                # → Deploy on Proxmox LXC
-    ├── watcher.py               # Main orchestrator loop
-    ├── client.py                # HTTP client for whisper-server
-    ├── formatter.py             # JSON → SRT/VTT/TXT converters
-    ├── dashboard.py             # Web UI for monitoring
-    ├── config.yaml              # Configuration file
-    ├── requirements.txt
-    ├── install.sh               # Linux installer
-    └── transcription-orchestrator.service  # systemd unit
-
+├── orchestrator/                # → Deploy on Proxmox LXC
+│   ├── watcher.py               # Main orchestrator loop
+│   ├── jobs.py                  # JobManager (PostgreSQL with fallback)
+│   ├── client.py                # HTTP client for whisper-server
+│   ├── formatter.py             # JSON → SRT/VTT/TXT converters
+│   ├── dashboard.py             # Web UI for monitoring
+│   ├── config.yaml              # Configuration file
+│   ├── requirements.txt
+│   ├── install.sh               # Linux installer
+│   └── transcription-orchestrator.service  # systemd unit
+│
+├── scripts/                     # Utility scripts
+│   └── init-db.py               # Initialize PostgreSQL schema
+│
+└── docs/                        # Architecture documentation
+    ├── architecture-v2-proposal.md
+    ├── worker-architecture.md
+    ├── orchestrator-architecture.md
+    ├── logging-specification.md
+    ├── observability.md
+    └── testing-strategy.md
 ```
 
 ## Key Files to Modify
@@ -158,6 +187,33 @@ Content-Type: multipart/form-data
 **Web UI:** `GET /`
 **JSON status:** `GET /api/status`
 
+## Database Setup (v2)
+
+The v2 architecture uses PostgreSQL for job persistence. Setup:
+
+```bash
+# 1. Create database and user
+psql -U postgres
+CREATE DATABASE transcription;
+CREATE USER transcription WITH PASSWORD 'your-password';
+GRANT ALL PRIVILEGES ON DATABASE transcription TO transcription;
+\c transcription
+GRANT ALL ON SCHEMA public TO transcription;
+
+# 2. Initialize schema
+cd transcription-system
+export POSTGRES_HOST=postgres.grid.local
+export POSTGRES_PASSWORD=your-password
+python scripts/init-db.py
+
+# Or set DATABASE_URL for full control:
+export DATABASE_URL=postgresql://transcription:password@postgres.grid.local:5432/transcription
+python scripts/init-db.py
+```
+
+**Fallback mode:** If database is unavailable, the orchestrator falls back to in-memory
+job tracking (v1 behavior). Jobs won't persist across restarts in this mode.
+
 ## Testing Locally
 
 ### Test whisper-server (on Windows):
@@ -198,6 +254,8 @@ python watcher.py config.yaml
 - pyyaml
 - flask
 - watchdog
+- sqlalchemy (v2)
+- psycopg2-binary (v2)
 
 ## Hardware Requirements
 

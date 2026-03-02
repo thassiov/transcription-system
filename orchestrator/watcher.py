@@ -8,6 +8,11 @@ Key improvements over original:
 - M15: in-flight tracking prevents duplicate submissions during long transcriptions
 - M17: per-file attempt counter + exponential backoff prevents infinite retries
 - Structured JSON logging for Loki
+
+v2 additions:
+- PostgreSQL job tracking via JobManager (with fallback to in-memory)
+- Checksum-based deduplication
+- Job status persisted across restarts
 """
 
 from __future__ import annotations
@@ -28,6 +33,7 @@ import yaml
 from client import WhisperClient
 from dashboard import metrics, metrics_lock, run_dashboard, scan_directory_status, update_state
 from formatter import save_all_formats
+from jobs import JobManager
 
 # ---------------------------------------------------------------------------
 # Logging — structured JSON for Loki
@@ -73,17 +79,25 @@ class TranscriptionOrchestrator:
     def __init__(self, config_path: str) -> None:
         self.config = self._load_config(config_path)
         self.client = self._create_client()
+        
+        # v2: Job manager for PostgreSQL-backed job tracking
+        self.job_manager = JobManager(self.config)
 
         # Files that have been successfully processed (or permanently failed).
+        # Still used for marker file tracking alongside database.
         self.processed_files: Set[str] = set()
         # Files currently being uploaded/transcribed — avoids duplicate submissions (M15).
         self._in_flight: Set[str] = set()
         self._in_flight_lock = threading.Lock()
         # Per-file failure counters for back-off (M17).
+        # Note: In v2, retry logic is handled by the database, but we keep this
+        # for backward compatibility when database is unavailable.
         self._failure_counts: dict[str, int] = {}
         self._next_retry_at: dict[str, float] = {}
-
+        
+        # Current job tracking
         self.current_file: Optional[str] = None
+        self.current_job_id: Optional[str] = None
         self.current_start_time: Optional[datetime] = None
 
         self._load_processed_files()
@@ -170,9 +184,14 @@ class TranscriptionOrchestrator:
             if re.match(pattern, file_path.name):
                 return False
         if self.config.get("processing", {}).get("skip_existing", True):
+            # Check marker file first (fast)
             if self._marker_path(file_path).exists():
                 return False
             if str(file_path) in self.processed_files:
+                return False
+            # v2: Check database for duplicates (by checksum)
+            if self.job_manager.is_duplicate(str(file_path)):
+                logger.debug("File already in database: %s", file_path.name)
                 return False
         with self._in_flight_lock:
             if str(file_path) in self._in_flight:
@@ -229,8 +248,13 @@ class TranscriptionOrchestrator:
             elapsed = (datetime.now() - self.current_start_time).total_seconds()
             estimated = self._estimate_duration(Path(self.current_file)) * (10 / 60)
             current_progress = min(95, int(elapsed / estimated * 100)) if estimated > 0 else 0
+        
+        # v2: Get queue stats from database
+        queue_stats = self.job_manager.get_queue_stats()
+        
         update_state(
             current_file=Path(self.current_file).name if self.current_file else None,
+            current_job_id=self.current_job_id,
             current_progress=current_progress,
             current_start_time=self.current_start_time.isoformat() if self.current_start_time else None,
             current_duration=self._estimate_duration(Path(self.current_file)) if self.current_file else None,
@@ -242,6 +266,9 @@ class TranscriptionOrchestrator:
             server_status=server_status,
             pending=dir_status.get("pending", []),
             completed=dir_status.get("completed", []),
+            # v2: Queue stats from database
+            queue_stats=queue_stats,
+            database_available=self.job_manager.database_available,
         )
 
     # ------------------------------------------------------------------
@@ -259,10 +286,31 @@ class TranscriptionOrchestrator:
         self.current_file = key
         self.current_start_time = datetime.now()
         file_size = file_path.stat().st_size
+        
+        # v2: Create job in database
+        job_id = self.job_manager.create_job(
+            str(file_path),
+            options=self.config.get("transcription", {}),
+        )
+        
+        if job_id is None:
+            # Duplicate detected or creation failed
+            logger.info("Skipping %s (duplicate or job creation failed)", file_path.name)
+            with self._in_flight_lock:
+                self._in_flight.discard(key)
+            return False
+        
+        self.current_job_id = job_id
+        self.job_manager.start_job(job_id)
         self._update_dashboard()
 
         def on_upload_progress(sent: int, total: int) -> None:
             update_state(upload_bytes_sent=sent, upload_bytes_total=total, whisper_state="uploading")
+            self.job_manager.update_stage(job_id, "uploading", int(sent / total * 100) if total > 0 else 0)
+
+        def on_stage_change(stage: str) -> None:
+            self.job_manager.update_stage(job_id, stage)
+            update_state(whisper_stage=stage)
 
         try:
             trans_cfg = self.config.get("transcription", {})
@@ -275,6 +323,9 @@ class TranscriptionOrchestrator:
                 metrics["files_sent_total"] += 1
                 metrics["bytes_sent_total"] += file_size
 
+            # Update job stage to "transcribing" before calling the worker
+            self.job_manager.update_stage(job_id, "transcribing")
+            
             result = self.client.transcribe(
                 str(file_path),
                 diarize=diarize,
@@ -290,14 +341,23 @@ class TranscriptionOrchestrator:
                 metrics["audio_seconds_total"] += result.get("duration", 0)
 
             formats = self.config.get("output", {}).get("formats", ["json", "srt", "txt"])
-            save_all_formats(result, str(self._output_base(file_path)), formats)
+            output_base = self._output_base(file_path)
+            save_all_formats(result, str(output_base), formats)
             self._mark_processed(file_path, result)
+            
+            # v2: Mark job complete in database
+            self.job_manager.complete_job(
+                job_id,
+                result=result,
+                output_dir=str(output_base.parent),
+                output_formats=formats,
+            )
 
             # Clear failure history on success.
             self._failure_counts.pop(key, None)
             self._next_retry_at.pop(key, None)
 
-            logger.info("Complete: %s", file_path.name)
+            logger.info("Complete: %s (job %s)", file_path.name, job_id[:8])
             return True
 
         except Exception as exc:
@@ -306,7 +366,14 @@ class TranscriptionOrchestrator:
             with metrics_lock:
                 metrics["files_failed_total"] += 1
 
-            # Exponential back-off (M17).
+            # v2: Mark job failed in database (handles retry logic)
+            will_retry = self.job_manager.fail_job(job_id, str(exc), retry=True)
+            
+            if not will_retry:
+                # Permanent failure - also track locally
+                self.processed_files.add(key)
+            
+            # Keep local back-off logic for when database is unavailable
             count = self._failure_counts.get(key, 0) + 1
             self._failure_counts[key] = count
             if count >= _MAX_FAILURES:
@@ -328,6 +395,7 @@ class TranscriptionOrchestrator:
             with self._in_flight_lock:
                 self._in_flight.discard(key)
             self.current_file = None
+            self.current_job_id = None
             self.current_start_time = None
             update_state(
                 upload_bytes_sent=0, upload_bytes_total=0,

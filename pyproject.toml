@@ -28,7 +28,7 @@ strict = false
 ignore_missing_imports = true   # whisperx / torch not installed on CI
 warn_return_any = true
 warn_unused_ignores = true
-files = ["whisper-server/server.py", "whisper-server/transcribe.py", "orchestrator/"]
+files = ["whisper-server/server.py", "whisper-server/transcribe.py", "orchestrator/", "shared/"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
