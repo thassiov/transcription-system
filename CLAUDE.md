@@ -214,6 +214,56 @@ python scripts/init-db.py
 **Fallback mode:** If database is unavailable, the orchestrator falls back to in-memory
 job tracking (v1 behavior). Jobs won't persist across restarts in this mode.
 
+## Running the System
+
+### Mode 1: HTTP Dispatch (v1 compatible, default)
+
+Orchestrator sends files directly to the worker via HTTP.
+
+**Worker (Gaming PC):**
+```powershell
+cd whisper-server
+python server.py  # Listens on port 9000
+```
+
+**Orchestrator:**
+```bash
+cd orchestrator
+python watcher.py config.yaml  # Uses whisper_server.url from config
+```
+
+### Mode 2: Celery Dispatch (v2)
+
+Jobs are queued in PostgreSQL, worker pulls from queue.
+
+**Worker (Gaming PC):**
+```powershell
+cd whisper-server
+# Set database URL
+set DATABASE_URL=postgresql://transcription:password@postgres.grid.local:5432/transcription
+# Run Celery worker
+celery -A tasks worker --loglevel=info --concurrency=1
+```
+
+**Orchestrator:**
+```bash
+cd orchestrator
+# Enable Celery in config.yaml: celery.enabled: true
+python watcher.py config.yaml
+```
+
+**Optional - Celery Beat (for periodic tasks):**
+```bash
+celery -A tasks beat --loglevel=info
+```
+
+**Optional - Flower (monitoring UI):**
+```bash
+pip install flower
+celery -A tasks flower --port=5555
+# Access at http://localhost:5555
+```
+
 ## Testing Locally
 
 ### Test whisper-server (on Windows):
@@ -256,6 +306,12 @@ python watcher.py config.yaml
 - watchdog
 - sqlalchemy (v2)
 - psycopg2-binary (v2)
+- celery (v2, optional)
+
+### whisper-server (Windows) - v2 additions
+- celery
+- sqlalchemy
+- psycopg2-binary
 
 ## Hardware Requirements
 
