@@ -69,6 +69,26 @@ class WhisperClient:
             logger.error("Status check failed: %s", exc)
             return {"state": "error", "error": str(exc)}
 
+    def cancel_job(self, job_id: str) -> dict:
+        """
+        Request cancellation of a running job.
+        
+        The worker will cancel at the next stage boundary (between transcription,
+        diarization, and merging). In-progress model inference cannot be interrupted.
+        
+        Returns:
+            {"success": True/False, "message": str} or {"error": str}
+        """
+        try:
+            resp = self._session.post(
+                f"{self.server_url}/cancel/{job_id}",
+                timeout=(_CONNECT_TIMEOUT, 10),
+            )
+            return resp.json()
+        except requests.RequestException as exc:
+            logger.error("Cancel request failed: %s", exc)
+            return {"success": False, "error": str(exc)}
+
     def wait_for_server(self, max_wait: int = 300) -> bool:
         """Block until the server becomes available or *max_wait* seconds elapse."""
         deadline = time.monotonic() + max_wait
@@ -86,6 +106,7 @@ class WhisperClient:
         diarize: bool = True,
         language: Optional[str] = None,
         mode: str = "batch",
+        job_id: Optional[str] = None,
         progress_callback: Optional[Callable[[int, int], None]] = None,
     ) -> dict:
         """
@@ -102,6 +123,9 @@ class WhisperClient:
         mode:
             ``"batch"`` (default) or ``"stt"``.  In stt mode the server skips
             alignment and diarization for minimum latency.
+        job_id:
+            Optional job ID for cancellation support. If provided, the job
+            can be cancelled via ``cancel_job(job_id)``.
         progress_callback:
             Called with ``(bytes_sent, total_bytes)`` during upload.
 
@@ -139,6 +163,8 @@ class WhisperClient:
                     }
                     if language:
                         fields["language"] = language
+                    if job_id:
+                        fields["job_id"] = job_id
 
                     encoder = MultipartEncoder(fields=fields)
                     if progress_callback:

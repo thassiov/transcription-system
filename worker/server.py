@@ -106,7 +106,46 @@ _status: dict = {
     "last_completed": None,
     "transcription_progress": None,
     "diarization_progress": None,
+    "job_id": None,          # Current job ID (for cancellation)
 }
+
+# ---------------------------------------------------------------------------
+# Cancellation support
+# ---------------------------------------------------------------------------
+
+_cancel_lock = threading.Lock()
+_cancel_requested: set[str] = set()  # Set of job IDs that should be cancelled
+
+
+class CancellationRequested(Exception):
+    """Raised when a job is cancelled."""
+    pass
+
+
+def request_cancellation(job_id: str) -> bool:
+    """Request cancellation of a job. Returns True if job was in progress."""
+    with _status_lock:
+        current_job = _status.get("job_id")
+        if current_job == job_id and _status["state"] == "processing":
+            with _cancel_lock:
+                _cancel_requested.add(job_id)
+            logger.info("Cancellation requested for job %s", job_id)
+            return True
+    return False
+
+
+def check_cancellation(job_id: str) -> None:
+    """Check if cancellation was requested. Raises CancellationRequested if so."""
+    with _cancel_lock:
+        if job_id in _cancel_requested:
+            _cancel_requested.discard(job_id)
+            raise CancellationRequested(f"Job {job_id} was cancelled")
+
+
+def clear_cancellation(job_id: str) -> None:
+    """Clear any pending cancellation request for a job."""
+    with _cancel_lock:
+        _cancel_requested.discard(job_id)
 
 # ---------------------------------------------------------------------------
 # Metrics
@@ -398,6 +437,7 @@ def process_audio(
     diarize: bool = True,
     language: Optional[str] = None,
     status_callback: Optional[Callable[[str, Optional[dict]], None]] = None,
+    job_id: Optional[str] = None,
 ) -> dict:
     """
     Process audio file through the transcription pipeline.
@@ -405,6 +445,12 @@ def process_audio(
     1. Transcribe with Speaches
     2. Diarize with Pyannote (if enabled)
     3. Merge results
+    
+    Args:
+        job_id: If provided, enables cancellation checking between stages.
+    
+    Raises:
+        CancellationRequested: If the job was cancelled.
     """
     start_time = time.time()
     
@@ -412,6 +458,13 @@ def process_audio(
         logger.info("Stage: %s", stage)
         if status_callback:
             status_callback(stage, progress)
+    
+    def check_cancel() -> None:
+        if job_id:
+            check_cancellation(job_id)
+    
+    # Check before starting
+    check_cancel()
     
     # Step 1: Transcription
     set_stage("transcribing")
@@ -431,6 +484,9 @@ def process_audio(
         transcript.get("duration", 0),
     )
     
+    # Check for cancellation between stages
+    check_cancel()
+    
     # Step 2: Diarization (if enabled)
     speaker_segments = []
     if diarize:
@@ -448,6 +504,9 @@ def process_audio(
             "Diarization complete: %d segments",
             len(speaker_segments),
         )
+    
+    # Check for cancellation before merging
+    check_cancel()
     
     # Step 3: Merge results
     set_stage("merging")
@@ -519,6 +578,30 @@ def status() -> Response:
         return jsonify(dict(_status))
 
 
+@app.route("/cancel/<job_id>", methods=["POST"])
+def cancel_job(job_id: str) -> Response:
+    """
+    Cancel a running transcription job.
+    
+    The job will be cancelled at the next stage boundary (between transcription,
+    diarization, and merging). In-progress model inference cannot be interrupted.
+    
+    Returns:
+        200: Cancellation requested (job was in progress)
+        404: Job not found or not in progress
+    """
+    if request_cancellation(job_id):
+        return jsonify({
+            "success": True,
+            "message": f"Cancellation requested for job {job_id}",
+        })
+    else:
+        return jsonify({
+            "success": False,
+            "error": f"Job {job_id} is not currently processing",
+        }), 404
+
+
 @app.route("/transcribe", methods=["POST"])
 def transcribe() -> Response:
     """
@@ -528,6 +611,7 @@ def transcribe() -> Response:
         file        : multipart file (required)
         diarize     : "true" | "false" (default "true")
         language    : BCP-47 code or "auto" (default auto)
+        job_id      : Optional job ID for cancellation support
     """
     # Validation
     if "file" not in request.files:
@@ -546,15 +630,18 @@ def transcribe() -> Response:
         with _status_lock:
             current_state = _status["state"]
             current_file = _status["file"]
+            current_job = _status["job_id"]
         return jsonify({
             "error": "Server busy - one transcription at a time",
             "state": current_state,
             "current_file": current_file,
+            "current_job_id": current_job,
         }), 503
     
     # Parse options
     diarize = request.form.get("diarize", "true").lower() == "true"
     language = request.form.get("language") or None
+    job_id = request.form.get("job_id") or None
     if language == "auto":
         language = None
     
@@ -562,8 +649,8 @@ def transcribe() -> Response:
     content_length = request.content_length or 0
     
     logger.info(
-        "Transcription request: file=%s diarize=%s language=%s size=%d",
-        filename, diarize, language, content_length,
+        "Transcription request: file=%s diarize=%s language=%s size=%d job_id=%s",
+        filename, diarize, language, content_length, job_id,
     )
     
     temp_dir = tempfile.mkdtemp()
@@ -577,6 +664,7 @@ def transcribe() -> Response:
                 "started_at": datetime.now().isoformat(),
                 "error": None,
                 "stage": None,
+                "job_id": job_id,
             })
         
         temp_path = Path(temp_dir) / filename
@@ -607,6 +695,7 @@ def transcribe() -> Response:
             diarize=diarize,
             language=language,
             status_callback=on_stage,
+            job_id=job_id,
         )
         
         logger.info(
@@ -633,8 +722,10 @@ def transcribe() -> Response:
                 "file_size_bytes": None,
                 "transcription_progress": None,
                 "diarization_progress": None,
+                "job_id": None,
                 "last_completed": {
                     "file": filename,
+                    "job_id": job_id,
                     "finished_at": datetime.now().isoformat(),
                     "audio_duration_seconds": result.get("duration", 0),
                     "processing_time_seconds": result.get("processing_time", 0),
@@ -642,6 +733,34 @@ def transcribe() -> Response:
             })
         
         return jsonify(result)
+    
+    except CancellationRequested as exc:
+        logger.info("Job cancelled: %s", job_id)
+        
+        with _metrics_lock:
+            _metrics["currently_processing"] = 0
+            # Don't count cancellation as failure
+            snapshot = dict(_metrics)
+        _save_metrics(snapshot)
+        
+        with _status_lock:
+            _status.update({
+                "state": "idle",
+                "stage": None,
+                "error": None,
+                "job_id": None,
+            })
+        
+        # Clear any lingering cancellation request
+        if job_id:
+            clear_cancellation(job_id)
+        
+        return jsonify({
+            "success": False,
+            "cancelled": True,
+            "error": "Job was cancelled",
+            "job_id": job_id,
+        }), 499  # Client Closed Request (informal but widely used)
     
     except Exception as exc:
         logger.error("Transcription failed for '%s': %s", filename, exc, exc_info=True)
@@ -657,7 +776,12 @@ def transcribe() -> Response:
                 "state": "error",
                 "stage": None,
                 "error": str(exc),
+                "job_id": None,
             })
+        
+        # Clear any lingering cancellation request
+        if job_id:
+            clear_cancellation(job_id)
         
         return jsonify({"error": str(exc), "success": False}), 500
     

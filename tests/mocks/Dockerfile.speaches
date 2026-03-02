@@ -1,0 +1,15 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+
+RUN pip install --no-cache-dir flask
+
+COPY mock_speaches.py /app/
+
+ENV PORT=8000
+ENV PROCESSING_DELAY=2.0
+ENV FAIL_RATE=0.0
+
+EXPOSE 8000
+
+CMD ["python", "mock_speaches.py"]
