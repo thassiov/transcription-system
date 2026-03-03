@@ -10,6 +10,7 @@ whisper_server:
 watch:
   directories:
     - /watch
+    - /uploads
   extensions:
     - .mp3
     - .wav
@@ -18,9 +19,11 @@ watch:
     - .mp4
     - .mkv
     - .webm
-  poll_interval: 2
   stability_seconds: 2
   recursive: true
+
+processing:
+  poll_interval: 2
 
 output:
   directory: /output

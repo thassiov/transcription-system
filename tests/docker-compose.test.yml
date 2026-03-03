@@ -104,6 +104,8 @@ services:
       context: ..
       dockerfile: tests/Dockerfile.orchestrator
     container_name: test-orchestrator
+    # Run as root in test environment to allow writing to bind-mounted directories
+    user: "root"
     environment:
       ORCHESTRATOR_CONFIG: /config/test-config.yaml
       POSTGRES_HOST: postgres
@@ -118,6 +120,7 @@ services:
       - ./config:/config:ro
       - ./test-watch:/watch
       - ./test-output:/output
+      - test-uploads:/uploads
     depends_on:
       postgres:
         condition: service_healthy
@@ -132,6 +135,7 @@ services:
 
 volumes:
   test-pg-data:
+  test-uploads:
 
 networks:
   default:
