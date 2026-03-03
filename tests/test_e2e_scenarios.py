@@ -296,7 +296,7 @@ class TestDirectUpload:
         resp = requests.post(
             f"{ORCHESTRATOR_URL}/api/upload",
             files=files,
-            timeout=30,
+            timeout=10,
         )
         
         assert resp.status_code == 200
@@ -340,7 +340,7 @@ class TestDirectUpload:
         resp = requests.post(
             f"{ORCHESTRATOR_URL}/api/upload",
             files=files,
-            timeout=30,
+            timeout=10,
         )
         
         assert resp.status_code == 200
@@ -352,7 +352,7 @@ class TestDirectUpload:
             db_connection,
             filename,
             "completed",
-            timeout=30,
+            timeout=10,
         )
         
         assert job is not None, "Job should complete"
@@ -484,7 +484,7 @@ class TestJobQueueStates:
         """Job should reach completed state."""
         drop_file("complete_test.flac", sample_audio)
         
-        job = wait_for_job_status(db_connection, "complete_test.flac", "completed", timeout=60)
+        job = wait_for_job_status(db_connection, "complete_test.flac", "completed", timeout=10)
         
         assert job is not None
         assert job["status"] == "completed"
@@ -505,7 +505,7 @@ class TestJobQueueStates:
                 db_connection, 
                 "fail_test.flac", 
                 ["failed", "pending"],  # May retry
-                timeout=60
+                timeout=10
             )
             
             assert job is not None
@@ -546,7 +546,7 @@ class TestProgressAndMetrics:
             result = {"done": False}
             def do_transcribe():
                 files = {"file": ("status_test.flac", sample_audio, "audio/flac")}
-                requests.post(f"{WORKER_URL}/transcribe", files=files, timeout=30)
+                requests.post(f"{WORKER_URL}/transcribe", files=files, timeout=10)
                 result["done"] = True
             
             thread = threading.Thread(target=do_transcribe)
@@ -560,7 +560,7 @@ class TestProgressAndMetrics:
             if status["state"] == "processing":
                 assert status["stage"] in ("transcribing", "diarizing", "merging", None)
             
-            thread.join(timeout=30)
+            thread.join(timeout=10)
             
         finally:
             requests.post(f"{MOCK_SPEACHES_URL}/config", json={"processing_delay": 0.5}, timeout=5)
@@ -611,7 +611,7 @@ class TestProgressAndMetrics:
             f"{WORKER_URL}/transcribe",
             files=files,
             data={"diarize": "true"},
-            timeout=30,
+            timeout=10,
         )
         
         assert resp.status_code == 200
@@ -675,7 +675,7 @@ class TestChaosScenarios:
             resp = requests.post(
                 f"{WORKER_URL}/transcribe",
                 files=files,
-                timeout=30,
+                timeout=10,
             )
             
             # Should return error
@@ -711,7 +711,7 @@ class TestChaosScenarios:
                 f"{WORKER_URL}/transcribe",
                 files=files,
                 data={"diarize": "true"},
-                timeout=30,
+                timeout=10,
             )
             
             # Should return error
@@ -742,7 +742,7 @@ class TestChaosScenarios:
                 f"{WORKER_URL}/transcribe",
                 files=files,
                 data={"diarize": "false"},  # Explicitly disable
-                timeout=30,
+                timeout=10,
             )
             
             # Should succeed without diarization
@@ -795,7 +795,7 @@ class TestChaosScenarios:
         resp = requests.post(
             f"{WORKER_URL}/transcribe",
             files=files,
-            timeout=30,
+            timeout=10,
         )
         
         assert resp.status_code == 200
@@ -823,7 +823,7 @@ class TestWorkerResponsibilities:
                 return requests.post(
                     f"{WORKER_URL}/transcribe",
                     files=files,
-                    timeout=30,
+                    timeout=10,
                 )
             
             thread = threading.Thread(target=first_job)
@@ -845,7 +845,7 @@ class TestWorkerResponsibilities:
             data = resp.json()
             assert "busy" in data["error"].lower()
             
-            thread.join(timeout=30)
+            thread.join(timeout=10)
             
         finally:
             requests.post(f"{MOCK_SPEACHES_URL}/config", json={"processing_delay": 0.5}, timeout=5)
@@ -858,7 +858,7 @@ class TestWorkerResponsibilities:
         resp = requests.post(
             f"{WORKER_URL}/transcribe",
             files=files,
-            timeout=30,
+            timeout=10,
         )
         
         assert resp.status_code == 200
@@ -888,7 +888,7 @@ class TestWorkerResponsibilities:
                     f"{WORKER_URL}/transcribe",
                     files=files,
                     data={"job_id": job_id, "diarize": "true"},
-                    timeout=30,
+                    timeout=10,
                 )
             
             thread = threading.Thread(target=do_transcribe)
@@ -900,7 +900,7 @@ class TestWorkerResponsibilities:
             # Cancel
             cancel_resp = requests.post(f"{WORKER_URL}/cancel/{job_id}", timeout=5)
             
-            thread.join(timeout=20)
+            thread.join(timeout=10)
             
             # Either cancelled or completed (if too fast)
             if cancel_resp.status_code == 200:
@@ -970,7 +970,7 @@ class TestLogging:
         
         try:
             files = {"file": ("error_log_test.flac", sample_audio, "audio/flac")}
-            requests.post(f"{WORKER_URL}/transcribe", files=files, timeout=30)
+            requests.post(f"{WORKER_URL}/transcribe", files=files, timeout=10)
             
             time.sleep(2)
             
@@ -989,7 +989,7 @@ class TestLogging:
         """Logs should include job ID context."""
         drop_file("log_context.flac", sample_audio)
         
-        job = wait_for_job_status(db_connection, "log_context.flac", "completed", timeout=60)
+        job = wait_for_job_status(db_connection, "log_context.flac", "completed", timeout=10)
         
         if job:
             logs = get_container_logs("test-orchestrator", lines=100)
@@ -1015,7 +1015,7 @@ class TestResultVerification:
             f"{WORKER_URL}/transcribe",
             files=files,
             data={"diarize": "true"},
-            timeout=30,
+            timeout=10,
         )
         
         assert resp.status_code == 200
@@ -1039,7 +1039,7 @@ class TestResultVerification:
             f"{WORKER_URL}/transcribe",
             files=files,
             data={"diarize": "true"},
-            timeout=30,
+            timeout=10,
         )
         
         assert resp.status_code == 200
@@ -1061,7 +1061,7 @@ class TestResultVerification:
         resp = requests.post(
             f"{WORKER_URL}/transcribe",
             files=files,
-            timeout=30,
+            timeout=10,
         )
         
         assert resp.status_code == 200
@@ -1082,7 +1082,7 @@ class TestResultVerification:
             f"{WORKER_URL}/transcribe",
             files=files,
             data={"diarize": "true"},
-            timeout=30,
+            timeout=10,
         )
         
         assert resp.status_code == 200
