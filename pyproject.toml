@@ -33,3 +33,6 @@ files = ["whisper-server/server.py", "whisper-server/transcribe.py", "orchestrat
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-v --tb=short"
+# E2E tests use threading - thread method is safer than signal for terminating hangs
+timeout = 15
+timeout_method = "thread"

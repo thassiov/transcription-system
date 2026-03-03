@@ -1,0 +1,48 @@
+# Orchestrator configuration for testing WITHOUT database
+# Used to test in-memory fallback behavior
+
+whisper_server:
+  url: "http://worker:9000"
+  timeout: 60
+  retry_attempts: 2
+  retry_delay: 5
+
+watch:
+  directories:
+    - /watch
+    - /uploads
+  extensions:
+    - .mp3
+    - .wav
+    - .flac
+    - .m4a
+    - .mp4
+    - .mkv
+    - .webm
+  recursive: true
+
+processing:
+  poll_interval: 1
+  stable_seconds: 1
+
+output:
+  directory: /output
+  formats:
+    - json
+    - txt
+    - srt
+
+transcription:
+  diarize: true
+  language: auto
+  mode: batch
+
+database:
+  enabled: false  # Explicitly disable database, use in-memory tracking
+
+logging:
+  level: INFO
+
+dashboard:
+  enabled: true
+  port: 8080

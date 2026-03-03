@@ -47,7 +47,7 @@ services:
     container_name: test-mock-speaches
     environment:
       PORT: "8000"
-      PROCESSING_DELAY: "0.5"
+      PROCESSING_DELAY: "0.1"  # Fast for tests
       FAIL_RATE: "0.0"
     ports:
       - "8100:8000"
@@ -65,7 +65,7 @@ services:
     container_name: test-mock-pyannote
     environment:
       PORT: "5000"
-      PROCESSING_DELAY: "0.5"
+      PROCESSING_DELAY: "0.1"  # Fast for tests
       FAIL_RATE: "0.0"
     ports:
       - "5100:5000"

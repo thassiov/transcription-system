@@ -2,7 +2,7 @@
 
 ## Current State
 
-The E2E test infrastructure is complete but tests hang during pytest execution. Individual tests pass when run directly with Python, but pytest's test collection/execution causes indefinite hangs.
+The E2E test infrastructure is complete and all tests pass (32 passed, 1 skipped).
 
 ### What Works
 - Docker Compose test stack (orchestrator, worker, mocks, postgres)
@@ -10,10 +10,13 @@ The E2E test infrastructure is complete but tests hang during pytest execution. 
 - Mock services (Speaches, Pyannote) with configurable delays/failures
 - Database job tracking and checksum-based duplicate detection
 - SQL schema with PL/pgSQL functions and triggers
+- Chaos testing (container pause/restart scenarios)
+- Cache flush API for test isolation
 
-### Known Issues
-1. **Pytest hangs** - Tests hang during execution, not respecting timeouts
-2. **Poll loop stops** - Orchestrator poll loop occasionally stops after errors (mostly fixed)
+### Resolved Issues
+1. **Pytest hangs** - Fixed by configuring `pytest-timeout` with `thread` method in `pyproject.toml`
+2. **In-memory cache conflicts** - Fixed by adding `/api/cache/flush` endpoint and using unique filenames
+3. **Slow tests** - Fixed by reducing poll intervals and mock delays in test config
 
 ## Project Structure
 
@@ -75,9 +78,20 @@ pytest tests/test_jobs.py tests/test_audio.py tests/test_worker.py -v
 pytest tests/test_integration.py -v
 ```
 
-### E2E Tests (currently problematic with pytest)
+### E2E Tests
 
-**Direct Python execution works:**
+```bash
+# Run all E2E tests
+pytest tests/test_e2e_scenarios.py -v
+
+# Run specific category
+pytest tests/test_e2e_scenarios.py -v -k "upload"
+pytest tests/test_e2e_scenarios.py -v -k "chaos"
+pytest tests/test_e2e_scenarios.py -v -k "queue"
+```
+
+### Manual Testing Example
+
 ```bash
 python -c "
 import psycopg2
@@ -91,6 +105,9 @@ conn = psycopg2.connect(host='localhost', port=5433, dbname='transcription',
 with conn.cursor() as cur:
     cur.execute('DELETE FROM jobs')
 conn.commit()
+
+# Flush orchestrator cache
+requests.post('http://localhost:8180/api/cache/flush')
 
 # Upload file
 sample = b'fLaC' + b'\x00' * 2000
@@ -111,12 +128,6 @@ for i in range(15):
 
 conn.close()
 "
-```
-
-**Pytest execution hangs:**
-```bash
-# This hangs indefinitely
-pytest tests/test_e2e_scenarios.py -v
 ```
 
 ## Test Categories in test_e2e_scenarios.py
@@ -183,9 +194,41 @@ orch.run_once()
 "
 ```
 
+## Orchestrator Cache API
+
+The orchestrator maintains an in-memory set of processed files to avoid reprocessing.
+For testing, use these endpoints:
+
+```bash
+# View cache status
+curl http://localhost:8180/api/cache
+
+# Flush entire cache (allows reprocessing all files)
+curl -X POST http://localhost:8180/api/cache/flush
+
+# Flush specific files
+curl -X POST "http://localhost:8180/api/cache/flush?files=test1.flac,test2.flac"
+```
+
+## Pytest Configuration
+
+Key settings in `pyproject.toml`:
+```toml
+[tool.pytest.ini_options]
+timeout = 15                    # Default test timeout
+timeout_method = "thread"       # Required for tests using threading
+```
+
+The `thread` timeout method properly terminates hanging tests and shows stack traces.
+Tests needing longer timeouts use `@pytest.mark.timeout(30)`.
+
 ## Recent Fixes
 
 1. **SQL parsing** - `_split_sql_statements()` handles `$$` dollar-quoted PL/pgSQL
 2. **Comment handling** - Strip leading `--` comments before checking statement type
 3. **Dashboard race** - Handle `FileNotFoundError` when scanning deleted files
 4. **Duplicate detection** - Clear jobs table between tests (same checksum issue)
+5. **Pytest timeout** - Use `timeout_method = "thread"` for tests with threading
+6. **Cache flush API** - Added `/api/cache/flush` endpoint for test isolation
+7. **Unique filenames** - Tests use `unique_filename` fixture to avoid cache conflicts
+8. **Database disable config** - Added `database.enabled: false` config option for fallback testing

@@ -84,6 +84,17 @@ UPLOAD_DIR = Path(os.environ.get('UPLOAD_DIR', '/uploads'))
 # M21: max disk usage for uploads (default 50GB, configurable via env)
 UPLOAD_DISK_QUOTA_BYTES = int(os.environ.get('UPLOAD_DISK_QUOTA_GB', '50')) * 1024 ** 3
 
+# Reference to orchestrator instance (set by watcher.py main)
+# Used by API endpoints that need to interact with orchestrator state
+_orchestrator = None
+
+
+def set_orchestrator(orch) -> None:
+    """Set the orchestrator instance for API access."""
+    global _orchestrator
+    _orchestrator = orch
+
+
 # Shared state (updated by orchestrator)
 class DashboardState:
     def __init__(self):
@@ -1013,6 +1024,73 @@ def api_upload():
 def api_queue():
     """Get current queue status"""
     return jsonify(state.get())
+
+
+@app.route('/api/cache/flush', methods=['POST'])
+def api_flush_cache():
+    """Flush the orchestrator's in-memory processed files cache.
+    
+    This allows files to be reprocessed even if they were previously completed.
+    Useful for testing or when you want to regenerate transcriptions.
+    
+    Query params:
+        files: Comma-separated list of filenames to clear (optional)
+               If not provided, clears the entire cache.
+    """
+    if _orchestrator is None:
+        return jsonify({
+            "success": False,
+            "error": "Orchestrator not initialized"
+        }), 503
+    
+    files_param = request.args.get('files')
+    
+    if files_param:
+        # Clear specific files
+        filenames = [f.strip() for f in files_param.split(',')]
+        cleared = []
+        for fn in filenames:
+            # Try to remove with and without path
+            if fn in _orchestrator.processed_files:
+                _orchestrator.processed_files.discard(fn)
+                cleared.append(fn)
+            # Also try matching just the basename
+            to_remove = [p for p in _orchestrator.processed_files if Path(p).name == fn]
+            for p in to_remove:
+                _orchestrator.processed_files.discard(p)
+                cleared.append(p)
+        
+        return jsonify({
+            "success": True,
+            "cleared": cleared,
+            "remaining": len(_orchestrator.processed_files)
+        })
+    else:
+        # Clear entire cache
+        count = len(_orchestrator.processed_files)
+        _orchestrator.processed_files.clear()
+        return jsonify({
+            "success": True,
+            "cleared_count": count,
+            "message": "All processed files cache cleared"
+        })
+
+
+@app.route('/api/cache', methods=['GET'])
+def api_cache_status():
+    """Get current cache status."""
+    if _orchestrator is None:
+        return jsonify({
+            "success": False,
+            "error": "Orchestrator not initialized"
+        }), 503
+    
+    return jsonify({
+        "success": True,
+        "processed_count": len(_orchestrator.processed_files),
+        "in_flight_count": len(_orchestrator._in_flight),
+        "processed_files": sorted(_orchestrator.processed_files)[-50:]  # Last 50
+    })
 
 
 @app.route('/metrics', methods=['GET'])

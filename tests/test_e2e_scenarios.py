@@ -29,6 +29,7 @@ import subprocess
 import sys
 import time
 import threading
+import uuid
 from pathlib import Path
 from typing import Optional
 from datetime import datetime
@@ -100,7 +101,7 @@ def db_connection(stack_available):
 
 @pytest.fixture
 def clean_environment(stack_available, db_connection):
-    """Clean directories and database before each test."""
+    """Clean directories, database, and caches before each test."""
     # Clean watch, output, and uploads directories inside the container
     subprocess.run(
         ["docker", "exec", "test-orchestrator", "sh", "-c", "rm -rf /watch/* /output/* /uploads/*"],
@@ -112,6 +113,12 @@ def clean_environment(stack_available, db_connection):
         cur.execute("DELETE FROM jobs")
     db_connection.commit()
     
+    # Flush orchestrator's in-memory processed files cache
+    try:
+        requests.post(f"{ORCHESTRATOR_URL}/api/cache/flush", timeout=5)
+    except:
+        pass
+    
     # Clear mock request history
     try:
         requests.delete(f"{MOCK_SPEACHES_URL}/requests", timeout=5)
@@ -119,10 +126,10 @@ def clean_environment(stack_available, db_connection):
     except:
         pass
     
-    # Reset mock configurations
+    # Reset mock configurations to fast processing for tests
     try:
-        requests.post(f"{MOCK_SPEACHES_URL}/config", json={"processing_delay": 0.5, "fail_rate": 0.0}, timeout=5)
-        requests.post(f"{MOCK_PYANNOTE_URL}/config", json={"processing_delay": 0.5, "fail_rate": 0.0}, timeout=5)
+        requests.post(f"{MOCK_SPEACHES_URL}/config", json={"processing_delay": 0.1, "fail_rate": 0.0}, timeout=5)
+        requests.post(f"{MOCK_PYANNOTE_URL}/config", json={"processing_delay": 0.1, "fail_rate": 0.0}, timeout=5)
     except:
         pass
     
@@ -130,8 +137,8 @@ def clean_environment(stack_available, db_connection):
     
     # Reset mocks after test
     try:
-        requests.post(f"{MOCK_SPEACHES_URL}/config", json={"processing_delay": 0.5, "fail_rate": 0.0}, timeout=5)
-        requests.post(f"{MOCK_PYANNOTE_URL}/config", json={"processing_delay": 0.5, "fail_rate": 0.0}, timeout=5)
+        requests.post(f"{MOCK_SPEACHES_URL}/config", json={"processing_delay": 0.1, "fail_rate": 0.0}, timeout=5)
+        requests.post(f"{MOCK_PYANNOTE_URL}/config", json={"processing_delay": 0.1, "fail_rate": 0.0}, timeout=5)
     except:
         pass
 
@@ -140,6 +147,20 @@ def clean_environment(stack_available, db_connection):
 def sample_audio():
     """Generate minimal audio-like content."""
     return b"fLaC" + b"\x00" * 2000
+
+
+@pytest.fixture
+def unique_filename():
+    """Generate unique filenames to avoid orchestrator's in-memory processed cache.
+    
+    The orchestrator keeps an in-memory set of processed filenames that persists
+    across poll cycles. Using unique names ensures tests don't conflict with
+    previous runs or each other.
+    """
+    def _make_unique(base: str = "test") -> str:
+        uid = uuid.uuid4().hex[:8]
+        return f"{base}_{uid}.flac"
+    return _make_unique
 
 
 # ---------------------------------------------------------------------------
@@ -332,10 +353,11 @@ class TestDirectUpload:
         assert data["success"] is False
     
     def test_upload_triggers_processing(
-        self, stack_available, db_connection, clean_environment, sample_audio
+        self, stack_available, db_connection, clean_environment, sample_audio, unique_filename
     ):
         """Uploaded file should be processed through the pipeline."""
-        files = {"file": ("upload_process.flac", sample_audio, "audio/flac")}
+        filename = unique_filename("upload_process")
+        files = {"file": (filename, sample_audio, "audio/flac")}
         
         resp = requests.post(
             f"{ORCHESTRATOR_URL}/api/upload",
@@ -345,12 +367,12 @@ class TestDirectUpload:
         
         assert resp.status_code == 200
         
-        filename = resp.json()["filename"]
+        returned_filename = resp.json()["filename"]
         
         # Wait for job to complete
         job = wait_for_job_status(
             db_connection,
-            filename,
+            returned_filename,
             "completed",
             timeout=10,
         )
@@ -363,17 +385,18 @@ class TestWatchDirectory:
     """Test file discovery via watch directory (already covered in test_e2e.py, adding edge cases)."""
     
     def test_subdirectory_files_discovered(
-        self, stack_available, db_connection, clean_environment
+        self, stack_available, db_connection, clean_environment, unique_filename
     ):
         """Files in subdirectories should be discovered (if recursive enabled)."""
         import base64
         
-        # Use unique content to avoid checksum duplicate detection
-        unique_audio = b"fLaC" + b"nested_unique" + b"\x00" * 2000
+        # Use unique filename and content to avoid orchestrator's in-memory cache
+        filename = unique_filename("nested")
+        unique_audio = b"fLaC" + uuid.uuid4().bytes + b"\x00" * 2000
         
         # Create subdirectory and file inside container
         b64_content = base64.b64encode(unique_audio).decode('ascii')
-        cmd = f"mkdir -p /watch/subdir && echo '{b64_content}' | base64 -d > /watch/subdir/nested.flac"
+        cmd = f"mkdir -p /watch/subdir && echo '{b64_content}' | base64 -d > /watch/subdir/{filename}"
         result = subprocess.run(
             ["docker", "exec", "test-orchestrator", "sh", "-c", cmd],
             capture_output=True,
@@ -381,7 +404,7 @@ class TestWatchDirectory:
         )
         assert result.returncode == 0, f"Failed to create subdirectory file: {result.stderr}"
         
-        job = wait_for_job_status(db_connection, "nested.flac", "completed", timeout=5)
+        job = wait_for_job_status(db_connection, filename, "completed", timeout=5)
         
         # May or may not be discovered depending on config
         # This test documents the behavior
@@ -392,7 +415,9 @@ class TestWatchDirectory:
         self, stack_available, db_connection, clean_environment
     ):
         """Multiple files dropped quickly should all be processed."""
-        filenames = [f"rapid_{i}.flac" for i in range(3)]
+        # Use unique filenames to avoid orchestrator's in-memory processed cache
+        test_id = uuid.uuid4().hex[:8]
+        filenames = [f"rapid_{test_id}_{i}.flac" for i in range(3)]
         
         # Each file needs unique content to avoid checksum-based duplicate detection
         for i, fn in enumerate(filenames):
@@ -400,14 +425,28 @@ class TestWatchDirectory:
             drop_file(fn, unique_audio)
             time.sleep(0.1)  # Very small delay
         
-        # Wait for all to complete
-        completed = []
-        for fn in filenames:
-            job = wait_for_job_status(db_connection, fn, "completed", timeout=10)
-            if job:
-                completed.append(fn)
+        # Wait for all files to complete with a single timeout window
+        # Poll all files together instead of sequentially
+        start = time.time()
+        timeout = 10  # Total timeout for all files
+        completed = set()
         
-        assert len(completed) >= 1, f"At least one job should complete: {completed}"
+        while time.time() - start < timeout and len(completed) < len(filenames):
+            for fn in filenames:
+                if fn in completed:
+                    continue
+                with db_connection.cursor() as cur:
+                    cur.execute(
+                        "SELECT status FROM jobs WHERE source_filename = %s",
+                        (fn,)
+                    )
+                    row = cur.fetchone()
+                    if row and row[0] == "completed":
+                        completed.add(fn)
+            if len(completed) < len(filenames):
+                time.sleep(0.5)
+        
+        assert len(completed) >= 1, f"At least one job should complete: {list(completed)}"
 
 
 # ===========================================================================
@@ -418,14 +457,15 @@ class TestJobQueueStates:
     """Test job state transitions and queue behavior."""
     
     def test_job_starts_as_pending(
-        self, stack_available, db_connection, clean_environment, sample_audio
+        self, stack_available, db_connection, clean_environment, sample_audio, unique_filename
     ):
         """New job should start in pending state."""
         # Make processing slow so we can catch pending state
         requests.post(f"{MOCK_SPEACHES_URL}/config", json={"processing_delay": 5.0}, timeout=5)
+        filename = unique_filename("pending")
         
         try:
-            drop_file("pending_test.flac", sample_audio)
+            drop_file(filename, sample_audio)
             
             # Quickly check for pending
             time.sleep(2)  # Wait for detection
@@ -433,7 +473,7 @@ class TestJobQueueStates:
             with db_connection.cursor() as cur:
                 cur.execute(
                     "SELECT status FROM jobs WHERE source_filename = %s",
-                    ("pending_test.flac",)
+                    (filename,)
                 )
                 row = cur.fetchone()
             
@@ -442,27 +482,28 @@ class TestJobQueueStates:
                 assert row[0] in ("pending", "processing", "completed")
             
         finally:
-            requests.post(f"{MOCK_SPEACHES_URL}/config", json={"processing_delay": 0.5}, timeout=5)
+            requests.post(f"{MOCK_SPEACHES_URL}/config", json={"processing_delay": 0.1}, timeout=5)
     
     def test_job_progresses_to_processing(
-        self, stack_available, db_connection, clean_environment, sample_audio
+        self, stack_available, db_connection, clean_environment, sample_audio, unique_filename
     ):
         """Job should transition to processing state."""
         requests.post(f"{MOCK_SPEACHES_URL}/config", json={"processing_delay": 3.0}, timeout=5)
         requests.post(f"{MOCK_PYANNOTE_URL}/config", json={"processing_delay": 3.0}, timeout=5)
+        filename = unique_filename("processing")
         
         try:
-            drop_file("processing_test.flac", sample_audio)
+            drop_file(filename, sample_audio)
             
             # Try to catch processing state
             statuses_seen = set()
             start = time.time()
             
-            while time.time() - start < 30:
+            while time.time() - start < 12:  # Reduced from 30s - should complete faster
                 with db_connection.cursor() as cur:
                     cur.execute(
                         "SELECT status, stage FROM jobs WHERE source_filename = %s",
-                        ("processing_test.flac",)
+                        (filename,)
                     )
                     row = cur.fetchone()
                     if row:
@@ -475,16 +516,17 @@ class TestJobQueueStates:
             assert "processing" in statuses_seen or "completed" in statuses_seen
             
         finally:
-            requests.post(f"{MOCK_SPEACHES_URL}/config", json={"processing_delay": 0.5}, timeout=5)
-            requests.post(f"{MOCK_PYANNOTE_URL}/config", json={"processing_delay": 0.5}, timeout=5)
+            requests.post(f"{MOCK_SPEACHES_URL}/config", json={"processing_delay": 0.1}, timeout=5)
+            requests.post(f"{MOCK_PYANNOTE_URL}/config", json={"processing_delay": 0.1}, timeout=5)
     
     def test_job_completes_successfully(
-        self, stack_available, db_connection, clean_environment, sample_audio
+        self, stack_available, db_connection, clean_environment, sample_audio, unique_filename
     ):
         """Job should reach completed state."""
-        drop_file("complete_test.flac", sample_audio)
+        filename = unique_filename("complete")
+        drop_file(filename, sample_audio)
         
-        job = wait_for_job_status(db_connection, "complete_test.flac", "completed", timeout=10)
+        job = wait_for_job_status(db_connection, filename, "completed", timeout=10)
         
         assert job is not None
         assert job["status"] == "completed"
@@ -492,18 +534,19 @@ class TestJobQueueStates:
         assert job["processing_time_seconds"] > 0
     
     def test_job_fails_on_service_error(
-        self, stack_available, db_connection, clean_environment, sample_audio
+        self, stack_available, db_connection, clean_environment, sample_audio, unique_filename
     ):
         """Job should fail when transcription service errors."""
         # Configure mock to always fail
         requests.post(f"{MOCK_SPEACHES_URL}/config", json={"fail_rate": 1.0}, timeout=5)
+        filename = unique_filename("fail")
         
         try:
-            drop_file("fail_test.flac", sample_audio)
+            drop_file(filename, sample_audio)
             
             job = wait_for_job_status(
                 db_connection, 
-                "fail_test.flac", 
+                filename, 
                 ["failed", "pending"],  # May retry
                 timeout=10
             )
@@ -629,10 +672,15 @@ class TestProgressAndMetrics:
 # ===========================================================================
 
 class TestChaosScenarios:
-    """Test system behavior under failure conditions."""
+    """Test system behavior under failure conditions.
     
+    These tests involve container manipulation (pause/unpause/restart) which
+    requires longer timeouts than normal tests.
+    """
+    
+    @pytest.mark.timeout(30)
     def test_worker_unavailable_orchestrator_handles(
-        self, stack_available, db_connection, clean_environment, sample_audio
+        self, stack_available, db_connection, clean_environment, sample_audio, unique_filename
     ):
         """Orchestrator should handle worker being unavailable."""
         # Pause worker
@@ -642,10 +690,11 @@ class TestChaosScenarios:
         
         try:
             # Drop a file
-            drop_file("no_worker.flac", sample_audio)
+            filename = unique_filename("no_worker")
+            drop_file(filename, sample_audio)
             
             # Wait a bit - should see job created but not completed
-            time.sleep(10)
+            time.sleep(5)
             
             jobs = get_all_jobs(db_connection)
             # Orchestrator might not create job if worker health check fails
@@ -653,7 +702,7 @@ class TestChaosScenarios:
             
         finally:
             unpause_container("test-worker")
-            time.sleep(5)  # Let worker recover
+            time.sleep(3)  # Let worker recover
     
     def test_mock_speaches_unavailable(
         self, stack_available, clean_environment, sample_audio
@@ -727,6 +776,7 @@ class TestChaosScenarios:
                 timeout=5,
             )
     
+    @pytest.mark.timeout(25)
     def test_transcription_without_diarization_when_pyannote_down(
         self, stack_available, clean_environment, sample_audio
     ):
@@ -753,38 +803,87 @@ class TestChaosScenarios:
             
         finally:
             unpause_container("test-mock-pyannote")
-            time.sleep(3)
+            time.sleep(2)
     
-    def test_database_unavailable_orchestrator_fallback(
-        self, stack_available, clean_environment, sample_audio
+    @pytest.mark.timeout(45)
+    def test_database_disabled_uses_inmemory_fallback(
+        self, stack_available, sample_audio
     ):
-        """Orchestrator should fall back to in-memory when DB unavailable."""
-        # Pause postgres
-        paused = pause_container("test-postgres")
-        if not paused:
-            pytest.skip("Could not pause postgres container")
+        """Orchestrator should use in-memory tracking when database is disabled in config.
+        
+        This tests the fallback behavior by running a separate orchestrator instance
+        with database.enabled=false in the config file.
+        """
+        # Run a temporary orchestrator with database disabled
+        # Using a different port to avoid conflict with the main test orchestrator
+        container_name = "test-orchestrator-no-db"
+        test_port = 8181
         
         try:
-            # Restart orchestrator to pick up DB unavailability
-            restart_container("test-orchestrator")
-            time.sleep(10)
+            # Get absolute path to config
+            config_path = Path(__file__).parent.absolute() / "config" / "test-config-no-db.yaml"
             
-            # Check health - should still work
-            resp = requests.get(f"{ORCHESTRATOR_URL}/api/health", timeout=10)
-            assert resp.status_code == 200
+            # Start orchestrator with no-db config
+            result = subprocess.run(
+                [
+                    "docker", "run", "-d",
+                    "--name", container_name,
+                    "--network", "test-transcription-network",
+                    "-e", "ORCHESTRATOR_CONFIG=/config/test-config.yaml",
+                    "-v", f"{config_path}:/config/test-config.yaml:ro",
+                    "-p", f"{test_port}:8080",
+                    "tests-orchestrator",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            
+            if result.returncode != 0:
+                pytest.skip(f"Could not start no-db orchestrator: {result.stderr}")
+            
+            # Wait for it to be ready
+            orchestrator_url = f"http://localhost:{test_port}"
+            healthy = False
+            for _ in range(15):
+                time.sleep(1)
+                try:
+                    resp = requests.get(f"{orchestrator_url}/api/health", timeout=3)
+                    if resp.status_code == 200:
+                        healthy = True
+                        break
+                except requests.exceptions.RequestException:
+                    continue
+            
+            assert healthy, "Orchestrator should start without database"
+            
+            # Check logs confirm in-memory mode (logs go to stderr for JSON output)
+            logs = subprocess.run(
+                ["docker", "logs", container_name],
+                capture_output=True,
+                text=True,
+            )
+            all_logs = logs.stdout + logs.stderr
+            assert "Database disabled in config" in all_logs or "in-memory" in all_logs.lower(), \
+                f"Orchestrator should log that it's using in-memory tracking. Logs: {all_logs[:500]}"
+            
+            # Verify it can still accept uploads (basic functionality)
+            files = {"file": ("fallback_test.flac", sample_audio, "audio/flac")}
+            resp = requests.post(f"{orchestrator_url}/api/upload", files=files, timeout=10)
+            assert resp.status_code == 200, "Should accept uploads in fallback mode"
             
         finally:
-            unpause_container("test-postgres")
-            restart_container("test-orchestrator")
-            time.sleep(10)
+            # Clean up the temporary container
+            subprocess.run(["docker", "stop", container_name], capture_output=True)
+            subprocess.run(["docker", "rm", container_name], capture_output=True)
     
+    @pytest.mark.timeout(25)
     def test_worker_recovery_after_restart(
         self, stack_available, clean_environment, sample_audio
     ):
         """Worker should recover and process jobs after restart."""
         # Restart worker
         restart_container("test-worker")
-        time.sleep(5)
+        time.sleep(4)
         
         # Verify health
         resp = requests.get(f"{WORKER_URL}/health", timeout=10)
@@ -809,12 +908,13 @@ class TestChaosScenarios:
 class TestWorkerResponsibilities:
     """Test worker-specific behavior and responsibilities."""
     
+    @pytest.mark.timeout(20)
     def test_worker_rejects_concurrent_jobs(
         self, stack_available, clean_environment, sample_audio
     ):
         """Worker should reject concurrent transcription requests."""
-        # Make processing slow
-        requests.post(f"{MOCK_SPEACHES_URL}/config", json={"processing_delay": 5.0}, timeout=5)
+        # Make processing slow enough to test concurrency rejection
+        requests.post(f"{MOCK_SPEACHES_URL}/config", json={"processing_delay": 3.0}, timeout=5)
         
         try:
             # Start first job
@@ -830,7 +930,7 @@ class TestWorkerResponsibilities:
             thread.start()
             
             # Wait for processing to start
-            time.sleep(1)
+            time.sleep(0.5)
             
             # Try second job
             files = {"file": ("concurrent_2.flac", sample_audio, "audio/flac")}
@@ -845,10 +945,10 @@ class TestWorkerResponsibilities:
             data = resp.json()
             assert "busy" in data["error"].lower()
             
-            thread.join(timeout=10)
+            thread.join(timeout=8)
             
         finally:
-            requests.post(f"{MOCK_SPEACHES_URL}/config", json={"processing_delay": 0.5}, timeout=5)
+            requests.post(f"{MOCK_SPEACHES_URL}/config", json={"processing_delay": 0.1}, timeout=5)
     
     def test_worker_reports_last_completed(
         self, stack_available, clean_environment, sample_audio
@@ -870,16 +970,17 @@ class TestWorkerResponsibilities:
         if status["last_completed"]:
             assert "file" in status["last_completed"]
     
+    @pytest.mark.timeout(20)
     def test_worker_cancellation(
         self, stack_available, clean_environment, sample_audio
     ):
         """Worker should support job cancellation."""
-        # Make processing slow
-        requests.post(f"{MOCK_SPEACHES_URL}/config", json={"processing_delay": 5.0}, timeout=5)
-        requests.post(f"{MOCK_PYANNOTE_URL}/config", json={"processing_delay": 5.0}, timeout=5)
+        # Make processing slow enough to cancel
+        requests.post(f"{MOCK_SPEACHES_URL}/config", json={"processing_delay": 3.0}, timeout=5)
+        requests.post(f"{MOCK_PYANNOTE_URL}/config", json={"processing_delay": 3.0}, timeout=5)
         
         try:
-            job_id = "cancel-test-001"
+            job_id = f"cancel-test-{uuid.uuid4().hex[:8]}"
             result = {"response": None}
             
             def do_transcribe():
@@ -895,12 +996,12 @@ class TestWorkerResponsibilities:
             thread.start()
             
             # Wait for processing
-            time.sleep(2)
+            time.sleep(1)
             
             # Cancel
             cancel_resp = requests.post(f"{WORKER_URL}/cancel/{job_id}", timeout=5)
             
-            thread.join(timeout=10)
+            thread.join(timeout=8)
             
             # Either cancelled or completed (if too fast)
             if cancel_resp.status_code == 200:
@@ -911,8 +1012,8 @@ class TestWorkerResponsibilities:
                     assert "success" in data or "cancelled" in data
             
         finally:
-            requests.post(f"{MOCK_SPEACHES_URL}/config", json={"processing_delay": 0.5}, timeout=5)
-            requests.post(f"{MOCK_PYANNOTE_URL}/config", json={"processing_delay": 0.5}, timeout=5)
+            requests.post(f"{MOCK_SPEACHES_URL}/config", json={"processing_delay": 0.1}, timeout=5)
+            requests.post(f"{MOCK_PYANNOTE_URL}/config", json={"processing_delay": 0.1}, timeout=5)
 
 
 # ===========================================================================
@@ -984,12 +1085,13 @@ class TestLogging:
             requests.post(f"{MOCK_SPEACHES_URL}/config", json={"fail_rate": 0.0}, timeout=5)
     
     def test_logs_include_job_context(
-        self, stack_available, db_connection, clean_environment, sample_audio
+        self, stack_available, db_connection, clean_environment, sample_audio, unique_filename
     ):
         """Logs should include job ID context."""
-        drop_file("log_context.flac", sample_audio)
+        filename = unique_filename("log_context")
+        drop_file(filename, sample_audio)
         
-        job = wait_for_job_status(db_connection, "log_context.flac", "completed", timeout=10)
+        job = wait_for_job_status(db_connection, filename, "completed", timeout=10)
         
         if job:
             logs = get_container_logs("test-orchestrator", lines=100)

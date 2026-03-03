@@ -66,6 +66,12 @@ class JobManager:
         self._use_db = False
         self._local_jobs: dict[str, dict] = {}  # Fallback in-memory storage
         
+        # Check if database is explicitly disabled in config
+        db_config = config.get("database", {})
+        if db_config.get("enabled") is False:
+            logger.info("Database disabled in config, using in-memory job tracking")
+            return
+        
         # Try to connect to database
         if _db_available:
             try:

@@ -22,8 +22,8 @@ watch:
   recursive: true
 
 processing:
-  poll_interval: 2
-  stable_seconds: 2
+  poll_interval: 1      # Fast polling for tests
+  stable_seconds: 1     # Minimal wait (files are written instantly in tests)
 
 output:
   directory: /output

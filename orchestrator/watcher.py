@@ -32,7 +32,7 @@ import yaml
 
 from audio import prepare_audio_for_transcription
 from client import WhisperClient
-from dashboard import metrics, metrics_lock, run_dashboard, scan_directory_status, update_state
+from dashboard import metrics, metrics_lock, run_dashboard, scan_directory_status, update_state, set_orchestrator
 from formatter import save_all_formats
 from jobs import JobManager
 
@@ -604,6 +604,12 @@ def main() -> None:
 
     _setup_logging(config)
 
+    # Create orchestrator first so dashboard can reference it
+    orchestrator = TranscriptionOrchestrator(config_path)
+    
+    # Set orchestrator reference for dashboard API endpoints
+    set_orchestrator(orchestrator)
+    
     dashboard_cfg = config.get("dashboard", {})
     if dashboard_cfg.get("enabled", True):
         port = dashboard_cfg.get("port", 8080)
@@ -612,7 +618,7 @@ def main() -> None:
             target=run_dashboard, kwargs={"host": "0.0.0.0", "port": port}, daemon=True
         ).start()
 
-    TranscriptionOrchestrator(config_path).run()
+    orchestrator.run()
 
 
 if __name__ == "__main__":
