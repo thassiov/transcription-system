@@ -50,7 +50,7 @@ POSTGRES_HOST = os.environ.get("TEST_POSTGRES_HOST", "localhost")
 POSTGRES_PORT = int(os.environ.get("TEST_POSTGRES_PORT", "5433"))
 
 # Timeouts
-FILE_PROCESS_TIMEOUT = 60
+FILE_PROCESS_TIMEOUT = 30
 POLL_INTERVAL = 1
 
 
@@ -101,11 +101,16 @@ def db_connection(stack_available):
 @pytest.fixture
 def clean_environment(stack_available, db_connection):
     """Clean directories and database before each test."""
-    # Clean watch and output directories inside the container (avoids permission issues)
+    # Clean watch, output, and uploads directories inside the container
     subprocess.run(
-        ["docker", "exec", "test-orchestrator", "sh", "-c", "rm -rf /watch/* /output/*"],
+        ["docker", "exec", "test-orchestrator", "sh", "-c", "rm -rf /watch/* /output/* /uploads/*"],
         capture_output=True,
     )
+    
+    # Clear jobs table to avoid checksum-based duplicate detection
+    with db_connection.cursor() as cur:
+        cur.execute("DELETE FROM jobs")
+    db_connection.commit()
     
     # Clear mock request history
     try:
@@ -340,12 +345,14 @@ class TestDirectUpload:
         
         assert resp.status_code == 200
         
+        filename = resp.json()["filename"]
+        
         # Wait for job to complete
         job = wait_for_job_status(
             db_connection,
-            resp.json()["filename"],
+            filename,
             "completed",
-            timeout=60,
+            timeout=30,
         )
         
         assert job is not None, "Job should complete"
@@ -356,13 +363,16 @@ class TestWatchDirectory:
     """Test file discovery via watch directory (already covered in test_e2e.py, adding edge cases)."""
     
     def test_subdirectory_files_discovered(
-        self, stack_available, db_connection, clean_environment, sample_audio
+        self, stack_available, db_connection, clean_environment
     ):
         """Files in subdirectories should be discovered (if recursive enabled)."""
         import base64
         
+        # Use unique content to avoid checksum duplicate detection
+        unique_audio = b"fLaC" + b"nested_unique" + b"\x00" * 2000
+        
         # Create subdirectory and file inside container
-        b64_content = base64.b64encode(sample_audio).decode('ascii')
+        b64_content = base64.b64encode(unique_audio).decode('ascii')
         cmd = f"mkdir -p /watch/subdir && echo '{b64_content}' | base64 -d > /watch/subdir/nested.flac"
         result = subprocess.run(
             ["docker", "exec", "test-orchestrator", "sh", "-c", cmd],
@@ -371,7 +381,7 @@ class TestWatchDirectory:
         )
         assert result.returncode == 0, f"Failed to create subdirectory file: {result.stderr}"
         
-        job = wait_for_job_status(db_connection, "nested.flac", "completed", timeout=60)
+        job = wait_for_job_status(db_connection, "nested.flac", "completed", timeout=5)
         
         # May or may not be discovered depending on config
         # This test documents the behavior
@@ -379,19 +389,21 @@ class TestWatchDirectory:
             pytest.skip("Recursive watch not enabled or slow poll interval")
     
     def test_rapid_file_drops(
-        self, stack_available, db_connection, clean_environment, sample_audio
+        self, stack_available, db_connection, clean_environment
     ):
         """Multiple files dropped quickly should all be processed."""
         filenames = [f"rapid_{i}.flac" for i in range(3)]
         
-        for fn in filenames:
-            drop_file(fn, sample_audio)
+        # Each file needs unique content to avoid checksum-based duplicate detection
+        for i, fn in enumerate(filenames):
+            unique_audio = b"fLaC" + bytes([i]) * 2000  # Different content per file
+            drop_file(fn, unique_audio)
             time.sleep(0.1)  # Very small delay
         
         # Wait for all to complete
         completed = []
         for fn in filenames:
-            job = wait_for_job_status(db_connection, fn, "completed", timeout=90)
+            job = wait_for_job_status(db_connection, fn, "completed", timeout=10)
             if job:
                 completed.append(fn)
         

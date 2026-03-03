@@ -150,6 +150,47 @@ def session_scope() -> Generator[Session, None, None]:
 # ---------------------------------------------------------------------------
 
 
+def _split_sql_statements(sql: str) -> list[str]:
+    """
+    Split SQL into statements, respecting dollar-quoted blocks ($$..$$).
+    
+    PostgreSQL uses $$ for quoting function bodies which can contain semicolons.
+    Naive split on ";" breaks these. This parser tracks $$ pairs and only splits
+    on semicolons outside of dollar-quoted blocks.
+    """
+    statements = []
+    current = []
+    in_dollar_quote = False
+    i = 0
+    
+    while i < len(sql):
+        # Check for $$ delimiter
+        if sql[i:i+2] == '$$':
+            in_dollar_quote = not in_dollar_quote
+            current.append('$$')
+            i += 2
+            continue
+        
+        # Check for statement terminator (only outside $$ blocks)
+        if sql[i] == ';' and not in_dollar_quote:
+            stmt = ''.join(current).strip()
+            if stmt:
+                statements.append(stmt)
+            current = []
+            i += 1
+            continue
+        
+        current.append(sql[i])
+        i += 1
+    
+    # Don't forget the last statement (may not have trailing semicolon)
+    stmt = ''.join(current).strip()
+    if stmt:
+        statements.append(stmt)
+    
+    return statements
+
+
 def init_db(drop_existing: bool = False) -> None:
     """
     Initialize the database schema.
@@ -174,22 +215,35 @@ def init_db(drop_existing: bool = False) -> None:
         logger.info("Running schema.sql for views and defaults...")
         schema_sql = schema_path.read_text()
 
-        # Split by statement and execute non-CREATE TABLE statements
-        # (SQLAlchemy already created the tables)
+        # Split SQL into statements, respecting $$ dollar-quoted blocks
+        # (naive split on ";" breaks PL/pgSQL functions)
+        statements = _split_sql_statements(schema_sql)
+
         with engine.begin() as conn:
-            # Execute each statement that isn't a CREATE TABLE
-            for statement in schema_sql.split(";"):
+            for statement in statements:
                 statement = statement.strip()
                 if not statement:
                     continue
+                
+                # Strip leading comment lines to find the actual SQL command
+                lines = statement.split('\n')
+                sql_start = None
+                for line in lines:
+                    stripped = line.strip()
+                    if stripped and not stripped.startswith('--'):
+                        sql_start = stripped.upper()
+                        break
+                
+                # Skip if entire statement is comments
+                if sql_start is None:
+                    continue
+                
                 # Skip CREATE TABLE and CREATE INDEX (SQLAlchemy handles these)
-                upper = statement.upper()
-                if upper.startswith("CREATE TABLE"):
+                if sql_start.startswith("CREATE TABLE"):
                     continue
-                if upper.startswith("CREATE INDEX"):
+                if sql_start.startswith("CREATE INDEX"):
                     continue
-                if upper.startswith("--"):
-                    continue
+                
                 try:
                     conn.execute(text(statement))
                 except Exception as e:

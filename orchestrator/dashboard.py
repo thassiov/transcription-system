@@ -198,11 +198,17 @@ def scan_directory_status(config: dict) -> dict:
                 marker_path = file_path.with_suffix(file_path.suffix + marker_ext)
                 json_path = file_path.with_suffix(".json")
 
+                # Skip files that were deleted between glob and stat
+                try:
+                    stat = file_path.stat()
+                except OSError:
+                    continue
+
                 file_info = {
                     "name": file_path.name,
                     "path": str(file_path),
-                    "size_mb": round(file_path.stat().st_size / (1024**2), 1),
-                    "modified": datetime.fromtimestamp(file_path.stat().st_mtime).isoformat()
+                    "size_mb": round(stat.st_size / (1024**2), 1),
+                    "modified": datetime.fromtimestamp(stat.st_mtime).isoformat()
                 }
 
                 if marker_path.exists():
