@@ -97,7 +97,7 @@ def get_pipeline():
             
             _pipeline = Pipeline.from_pretrained(
                 DIARIZATION_MODEL,
-                use_auth_token=HF_TOKEN,
+                token=HF_TOKEN,
             )
             _pipeline.to(torch.device(DEVICE))
             logger.info("Diarization model loaded")
@@ -154,17 +154,17 @@ class StreamingProgressHook:
         if completed is None:
             return
 
-        # Calculate progress
-        percent = round((completed / total) * 100) if total and total > 0 else 0
+        # Calculate progress - ensure all values are Python native types for JSON serialization
+        percent = int(round((completed / total) * 100)) if total and total > 0 else 0
         elapsed = time.monotonic() - self.start_time
 
         # Only send updates when step changes or at regular intervals
         update = {
-            "stage": step_name,
-            "progress": completed,
-            "total": total,
+            "stage": str(step_name),
+            "progress": int(completed),
+            "total": int(total) if total else 0,
             "percent": percent,
-            "elapsed_seconds": round(elapsed, 1),
+            "elapsed_seconds": round(float(elapsed), 1),
         }
 
         try:
@@ -189,17 +189,24 @@ def run_diarization(audio_path: str, progress_queue: Optional[queue.Queue] = Non
     if progress_queue:
         hook = StreamingProgressHook(progress_queue)
         with hook:
-            diarization = pipeline(audio_path, hook=hook)
+            result = pipeline(audio_path, hook=hook)
     else:
-        diarization = pipeline(audio_path)
+        result = pipeline(audio_path)
+    
+    # pyannote.audio 4.x returns DiarizeOutput with .speaker_diarization attribute
+    # pyannote.audio 3.x returns Annotation directly
+    if hasattr(result, 'speaker_diarization'):
+        diarization = result.speaker_diarization
+    else:
+        diarization = result
     
     # Convert pyannote Annotation to list of segments
     segments = []
     for turn, _, speaker in diarization.itertracks(yield_label=True):
         segments.append({
-            "start": round(turn.start, 3),
-            "end": round(turn.end, 3),
-            "speaker": speaker,
+            "start": round(float(turn.start), 3),
+            "end": round(float(turn.end), 3),
+            "speaker": str(speaker),
         })
     
     return segments

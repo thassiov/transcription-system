@@ -2,11 +2,14 @@
 #
 # Three-container microservices architecture:
 # - worker: Coordination layer (receives requests, orchestrates pipeline)
-# - speaches: Speech-to-text (faster-whisper, OpenAI-compatible API)
+# - speaches: Speech-to-text (faster-whisper, OpenAI-compatible API) + built-in VAD
 # - pyannote: Speaker diarization
 #
 # GPU sharing: Speaches and Pyannote both need GPU access.
 # With GTX 1650 (4GB VRAM), they run sequentially (worker coordinates).
+#
+# VAD (Voice Activity Detection) is provided by Speaches' built-in endpoint
+# at /v1/audio/speech/timestamps - no separate container needed.
 #
 # Usage:
 #   docker-compose up -d
@@ -54,7 +57,7 @@ services:
   # Provides streaming transcription with word-level timestamps.
   # -------------------------------------------------------------------------
   speaches:
-    image: ghcr.io/speaches-ai/speaches:latest-cuda
+    image: ghcr.io/speaches-ai/speaches:0.9.0-rc.3-cuda-12.4.1
     container_name: speaches
     environment:
       # Use smaller model for GTX 1650 (4GB VRAM)

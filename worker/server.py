@@ -5,11 +5,14 @@ A thin coordination layer that orchestrates transcription and diarization
 by calling external services (Speaches for STT, Pyannote for diarization).
 
 This replaces the monolithic whisper-server with a microservices approach:
-- Speaches: OpenAI-compatible transcription with streaming
+- Speaches: OpenAI-compatible transcription with streaming + built-in VAD
 - Pyannote: Speaker diarization with progress updates
 
 The worker receives audio files, coordinates the pipeline, merges results,
 and provides real-time progress updates to the orchestrator.
+
+VAD (Voice Activity Detection) is used for progress estimation during
+transcription. Speaches provides this via /v1/audio/speech/timestamps.
 
 Environment variables:
     SPEACHES_URL        Speaches server URL (default: http://speaches:8000)
@@ -71,6 +74,9 @@ logger = logging.getLogger(__name__)
 SPEACHES_URL = os.environ.get("SPEACHES_URL", "http://speaches:8000")
 PYANNOTE_URL = os.environ.get("PYANNOTE_URL", "http://pyannote:5000")
 PORT = int(os.environ.get("PORT", "9000"))
+
+# Note: VAD is handled by Speaches' built-in /v1/audio/speech/timestamps endpoint
+# No separate VAD service needed.
 
 ALLOWED_EXTENSIONS = {
     ".mp3", ".wav", ".flac", ".m4a", ".ogg", ".opus",
@@ -210,6 +216,161 @@ def check_pyannote() -> dict:
 
 
 # ---------------------------------------------------------------------------
+# VAD (Voice Activity Detection) for progress estimation
+# ---------------------------------------------------------------------------
+# Note: VAD is provided by Speaches' built-in /v1/audio/speech/timestamps endpoint.
+# No separate health check needed - if Speaches is healthy, VAD is available.
+
+
+class TranscriptionProgressTracker:
+    """
+    Tracks transcription progress using VAD segments.
+    
+    VAD tells us how many segments exist and their end times.
+    As Speaches streams deltas (one per segment), we match delta count
+    to VAD segments to calculate exact progress.
+    """
+    
+    def __init__(self):
+        self.vad_segments: list = []  # [{start, end, duration}, ...]
+        self.total_duration: float = 0.0
+        self.segments_received: int = 0
+        self.start_time = time.time()
+        self._lock = threading.Lock()
+        self._vad_ready = threading.Event()
+    
+    def set_vad_result(self, vad_result: Optional[dict]) -> None:
+        """Called when VAD completes."""
+        with self._lock:
+            if vad_result:
+                self.vad_segments = vad_result.get("segments", [])
+                self.total_duration = vad_result.get("total_audio_seconds", 0)
+                logger.info(
+                    "VAD ready: %d segments, %.1fs total",
+                    len(self.vad_segments), self.total_duration
+                )
+            else:
+                logger.warning("VAD failed, progress tracking unavailable")
+        self._vad_ready.set()
+    
+    def wait_for_vad(self, timeout: float = 300) -> bool:
+        """Wait for VAD to complete. Returns True if VAD succeeded."""
+        self._vad_ready.wait(timeout=timeout)
+        with self._lock:
+            return len(self.vad_segments) > 0
+    
+    def on_segment_received(self) -> dict:
+        """
+        Called when a delta/segment is received from Speaches.
+        
+        Returns progress info.
+        """
+        with self._lock:
+            self.segments_received += 1
+            
+            if not self.vad_segments or not self.total_duration:
+                return {
+                    "percent": 0,
+                    "segments_done": self.segments_received,
+                    "segments_total": 0,
+                    "transcribed_seconds": 0,
+                    "total_seconds": 0,
+                }
+            
+            # Match segment count to VAD segments
+            segment_idx = min(self.segments_received, len(self.vad_segments)) - 1
+            current_end = self.vad_segments[segment_idx]["end"]
+            percent = min(100, int((current_end / self.total_duration) * 100))
+            
+            return {
+                "percent": percent,
+                "segments_done": self.segments_received,
+                "segments_total": len(self.vad_segments),
+                "transcribed_seconds": round(current_end, 1),
+                "total_seconds": round(self.total_duration, 1),
+            }
+
+
+def get_vad_segments(audio_path: str) -> Optional[dict]:
+    """
+    Get speech segments from Speaches' built-in VAD endpoint.
+    
+    Calls: POST /v1/audio/speech/timestamps
+    
+    The endpoint returns segments in milliseconds.
+    We convert to seconds for consistency.
+    
+    Returns:
+        {
+            "segments": [{"start": 0.0, "end": 5.58, "duration": 5.58}, ...],
+            "total_speech_seconds": 20.85,
+            "segment_count": 5,
+        }
+        
+    Returns None if VAD fails (non-critical - progress tracking just won't work).
+    """
+    try:
+        # Detect MIME type
+        ext = Path(audio_path).suffix.lower()
+        mime_types = {
+            ".wav": "audio/wav",
+            ".mp3": "audio/mpeg",
+            ".flac": "audio/flac",
+            ".m4a": "audio/mp4",
+            ".ogg": "audio/ogg",
+            ".webm": "audio/webm",
+        }
+        mime_type = mime_types.get(ext, "audio/wav")
+        
+        with open(audio_path, "rb") as f:
+            resp = requests.post(
+                f"{SPEACHES_URL}/v1/audio/speech/timestamps",
+                files={"file": (Path(audio_path).name, f, mime_type)},
+                timeout=300,  # 5 min timeout for long files
+            )
+        resp.raise_for_status()
+        
+        # Response is a list: [{"start": 736, "end": 5088}, ...]
+        # Values are in milliseconds
+        raw_segments = resp.json()
+        
+        # Debug: log raw response
+        logger.info("VAD raw response: %s", raw_segments[:5] if len(raw_segments) > 5 else raw_segments)
+        
+        # Convert milliseconds to seconds
+        segments = []
+        total_speech_seconds = 0.0
+        
+        for seg in raw_segments:
+            start_sec = seg["start"] / 1000.0
+            end_sec = seg["end"] / 1000.0
+            duration = end_sec - start_sec
+            segments.append({
+                "start": round(start_sec, 3),
+                "end": round(end_sec, 3),
+                "duration": round(duration, 3),
+            })
+            total_speech_seconds += duration
+        
+        result = {
+            "segments": segments,
+            "total_speech_seconds": round(total_speech_seconds, 2),
+            "segment_count": len(segments),
+        }
+        
+        logger.info(
+            "VAD complete: %d segments, %.1fs of speech detected",
+            len(segments),
+            total_speech_seconds,
+        )
+        return result
+        
+    except Exception as exc:
+        logger.warning("VAD failed, progress estimation disabled: %s", exc)
+        return None
+
+
+# ---------------------------------------------------------------------------
 # Transcription via Speaches (OpenAI-compatible API)
 # ---------------------------------------------------------------------------
 
@@ -232,9 +393,22 @@ def transcribe_with_speaches(
     """
     logger.info("Calling Speaches for transcription: %s", audio_path)
     
+    # Detect MIME type based on file extension
+    ext = Path(audio_path).suffix.lower()
+    mime_types = {
+        ".wav": "audio/wav",
+        ".mp3": "audio/mpeg",
+        ".flac": "audio/flac",
+        ".m4a": "audio/mp4",
+        ".ogg": "audio/ogg",
+        ".webm": "audio/webm",
+    }
+    mime_type = mime_types.get(ext, "audio/wav")
+    
     with open(audio_path, "rb") as f:
-        files = {"file": (Path(audio_path).name, f, "audio/flac")}
+        files = {"file": (Path(audio_path).name, f, mime_type)}
         data = {
+            "model": "Systran/faster-whisper-small",  # Required by OpenAI-compatible API
             "response_format": "verbose_json",
             "timestamp_granularities[]": "word",
         }
@@ -274,6 +448,120 @@ def transcribe_with_speaches(
         "duration": result.get("duration", 0),
         "segments": result.get("segments", []),
     }
+
+
+def transcribe_with_speaches_streaming(
+    audio_path: str,
+    language: Optional[str] = None,
+    progress_callback: Optional[Callable[[dict], None]] = None,
+    vad_segments: Optional[list] = None,
+    total_duration: Optional[float] = None,
+) -> dict:
+    """
+    Transcribe audio using Speaches streaming with VAD-based progress.
+    
+    This uses streaming to get progress updates as segments complete.
+    Each streaming delta corresponds to a VAD segment, so we can calculate
+    exact progress by matching delta count to VAD segment end times.
+    
+    Args:
+        audio_path: Path to audio file
+        language: Optional language code
+        progress_callback: Called with progress updates
+        vad_segments: Pre-computed VAD segments [{start, end, duration}, ...]
+        total_duration: Total audio duration in seconds
+    
+    Returns same format as transcribe_with_speaches.
+    """
+    logger.info("Calling Speaches streaming: %s", audio_path)
+    
+    # Track progress using VAD segments
+    segments_received = 0
+    all_text = []
+    
+    # Detect MIME type
+    ext = Path(audio_path).suffix.lower()
+    mime_types = {
+        ".wav": "audio/wav",
+        ".mp3": "audio/mpeg",
+        ".flac": "audio/flac",
+        ".m4a": "audio/mp4",
+        ".ogg": "audio/ogg",
+        ".webm": "audio/webm",
+    }
+    mime_type = mime_types.get(ext, "audio/wav")
+    
+    # Use streaming transcription
+    with open(audio_path, "rb") as f:
+        files = {"file": (Path(audio_path).name, f, mime_type)}
+        data = {
+            "model": "Systran/faster-whisper-small",
+            "response_format": "verbose_json",
+            "timestamp_granularities[]": "word",
+            "stream": "true",
+        }
+        if language:
+            data["language"] = language
+        
+        resp = requests.post(
+            f"{SPEACHES_URL}/v1/audio/transcriptions",
+            files=files,
+            data=data,
+            stream=True,
+            timeout=3600,
+        )
+    
+    resp.raise_for_status()
+    
+    # Process streamed segments
+    for line in resp.iter_lines():
+        if line:
+            line_str = line.decode("utf-8")
+            if line_str.startswith("data: "):
+                try:
+                    event_data = json.loads(line_str[6:])
+                    
+                    if event_data.get("type") == "transcript.text.delta":
+                        delta = event_data.get("delta", "")
+                        all_text.append(delta)
+                        segments_received += 1
+                        
+                        # Calculate progress from VAD segments
+                        if vad_segments and total_duration and total_duration > 0:
+                            segment_idx = min(segments_received, len(vad_segments)) - 1
+                            current_end = vad_segments[segment_idx]["end"]
+                            percent = min(100, int((current_end / total_duration) * 100))
+                            
+                            progress = {
+                                "stage": "transcribing",
+                                "percent": percent,
+                                "segments_done": segments_received,
+                                "segments_total": len(vad_segments),
+                                "transcribed_seconds": round(current_end, 1),
+                                "total_seconds": round(total_duration, 1),
+                            }
+                            
+                            logger.info(
+                                "Transcription progress: %d%% (%d/%d segments, %.1f/%.1fs)",
+                                percent, segments_received, len(vad_segments),
+                                current_end, total_duration,
+                            )
+                            
+                            if progress_callback:
+                                progress_callback(progress)
+                    
+                    elif event_data.get("type") == "transcript.text.done":
+                        logger.info("Transcription streaming complete: %d segments", segments_received)
+                        
+                except json.JSONDecodeError:
+                    logger.warning("Failed to parse streaming response: %s", line_str)
+    
+    # Streaming only gives text deltas - we need word timestamps for diarization.
+    # Must call sync endpoint to get full structured result with timestamps.
+    logger.info("Fetching full transcription result with timestamps...")
+    result = transcribe_with_speaches(audio_path, language)
+    
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -464,6 +752,21 @@ def process_audio(
             check_cancellation(job_id)
     
     # Check before starting
+    check_cancel()
+    
+    # Step 0: Get VAD segments for progress tracking
+    set_stage("analyzing")
+    vad_result = get_vad_segments(audio_path)
+    
+    if vad_result:
+        logger.info(
+            "VAD analysis: %d speech segments, %.1fs of speech",
+            vad_result.get("segment_count", 0),
+            vad_result.get("total_speech_seconds", 0),
+        )
+    else:
+        logger.warning("VAD unavailable, progress tracking disabled")
+    
     check_cancel()
     
     # Step 1: Transcription
