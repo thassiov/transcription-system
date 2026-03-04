@@ -55,8 +55,16 @@ services:
   # -------------------------------------------------------------------------
   # OpenAI-compatible Whisper API using faster-whisper.
   # Provides streaming transcription with word-level timestamps.
+  #
+  # PATCHED: We mount a patch script that modifies stt.py and whisper.py at
+  # startup to expose VAD options and emit progress events during streaming.
+  # See: patches/speaches-vad-params.sh
+  #
+  # WARNING: Version is pinned because patches are version-specific.
+  # Do not upgrade without verifying patches still apply correctly.
   # -------------------------------------------------------------------------
   speaches:
+    # PINNED: Patches in ./patches/ are specific to this version
     image: ghcr.io/speaches-ai/speaches:0.9.0-rc.3-cuda-12.4.1
     container_name: speaches
     environment:
@@ -69,6 +77,12 @@ services:
       # - Systran/faster-whisper-large-v3 (best quality, needs 6GB+)
     volumes:
       - hf_cache:/home/ubuntu/.cache/huggingface/hub
+      - ./patches/speaches-vad-params.sh:/patches/speaches-vad-params.sh:ro
+    command: >
+      bash -c "
+        /patches/speaches-vad-params.sh &&
+        exec uvicorn --factory speaches.main:create_app --host 0.0.0.0 --port 8000
+      "
     deploy:
       resources:
         reservations:

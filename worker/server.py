@@ -78,6 +78,12 @@ PORT = int(os.environ.get("PORT", "9000"))
 # Note: VAD is handled by Speaches' built-in /v1/audio/speech/timestamps endpoint
 # No separate VAD service needed.
 
+# VAD settings - must match between VAD endpoint and transcription endpoint
+# These are passed to both calls to ensure segment counts match for progress tracking.
+# See: patches/speaches-vad-params.sh for the patch that exposes these on transcription.
+VAD_MAX_SPEECH_DURATION_S = 30.0  # Max segment length (matches Speaches default)
+VAD_MIN_SILENCE_DURATION_MS = 160  # Min silence to split (matches Speaches default)
+
 ALLOWED_EXTENSIONS = {
     ".mp3", ".wav", ".flac", ".m4a", ".ogg", ".opus",
     ".mp4", ".mkv", ".webm", ".avi", ".mov",
@@ -104,13 +110,14 @@ _transcribe_semaphore = threading.Semaphore(1)
 _status_lock = threading.Lock()
 _status: dict = {
     "state": "idle",         # idle | receiving | processing | error
-    "stage": None,           # transcribing | diarizing | merging
+    "stage": None,           # analyzing | transcribing | diarizing | merging
     "file": None,
     "file_size_bytes": None,
     "started_at": None,
     "error": None,
     "last_completed": None,
-    "transcription_progress": None,
+    "vad_info": None,        # VAD analysis result (segment_count, speech_seconds)
+    "transcription_progress": None,  # segments_done, segments_remaining, percent
     "diarization_progress": None,
     "job_id": None,          # Current job ID (for cancellation)
 }
@@ -323,9 +330,15 @@ def get_vad_segments(audio_path: str) -> Optional[dict]:
         mime_type = mime_types.get(ext, "audio/wav")
         
         with open(audio_path, "rb") as f:
+            # Use VAD settings that match what we'll pass to transcription endpoint.
+            # This ensures VAD segment count matches streaming delta count.
             resp = requests.post(
                 f"{SPEACHES_URL}/v1/audio/speech/timestamps",
                 files={"file": (Path(audio_path).name, f, mime_type)},
+                data={
+                    "max_speech_duration_s": str(VAD_MAX_SPEECH_DURATION_S),
+                    "min_silence_duration_ms": str(VAD_MIN_SILENCE_DURATION_MS),
+                },
                 timeout=300,  # 5 min timeout for long files
             )
         resp.raise_for_status()
@@ -491,7 +504,7 @@ def transcribe_with_speaches_streaming(
     }
     mime_type = mime_types.get(ext, "audio/wav")
     
-    # Use streaming transcription
+    # Use streaming transcription with matching VAD params
     with open(audio_path, "rb") as f:
         files = {"file": (Path(audio_path).name, f, mime_type)}
         data = {
@@ -499,6 +512,9 @@ def transcribe_with_speaches_streaming(
             "response_format": "verbose_json",
             "timestamp_granularities[]": "word",
             "stream": "true",
+            # Pass VAD params to match our VAD call (requires patched Speaches)
+            "vad_max_speech_duration_s": str(VAD_MAX_SPEECH_DURATION_S),
+            "vad_min_silence_duration_ms": str(VAD_MIN_SILENCE_DURATION_MS),
         }
         if language:
             data["language"] = language
@@ -520,37 +536,42 @@ def transcribe_with_speaches_streaming(
             if line_str.startswith("data: "):
                 try:
                     event_data = json.loads(line_str[6:])
+                    event_type = event_data.get("type", "")
                     
-                    if event_data.get("type") == "transcript.text.delta":
-                        delta = event_data.get("delta", "")
-                        all_text.append(delta)
-                        segments_received += 1
+                    # Handle progress events from patched Speaches
+                    if event_type == "transcript.progress":
+                        segment_idx = event_data.get("segment_index", 0)
+                        total_segments = event_data.get("total_segments", 0)
+                        segment_end = event_data.get("segment_end", 0)
                         
-                        # Calculate progress from VAD segments
-                        if vad_segments and total_duration and total_duration > 0:
-                            segment_idx = min(segments_received, len(vad_segments)) - 1
-                            current_end = vad_segments[segment_idx]["end"]
-                            percent = min(100, int((current_end / total_duration) * 100))
+                        if total_segments > 0:
+                            segments_remaining = total_segments - segment_idx
+                            percent = min(100, int((segment_idx / total_segments) * 100))
                             
                             progress = {
                                 "stage": "transcribing",
                                 "percent": percent,
-                                "segments_done": segments_received,
-                                "segments_total": len(vad_segments),
-                                "transcribed_seconds": round(current_end, 1),
-                                "total_seconds": round(total_duration, 1),
+                                "segments_done": segment_idx,
+                                "segments_total": total_segments,
+                                "segments_remaining": segments_remaining,
+                                "transcribed_seconds": round(segment_end, 1),
+                                "total_seconds": round(total_duration, 1) if total_duration else 0,
                             }
                             
                             logger.info(
-                                "Transcription progress: %d%% (%d/%d segments, %.1f/%.1fs)",
-                                percent, segments_received, len(vad_segments),
-                                current_end, total_duration,
+                                "Transcription progress: %d%% (%d/%d segments, %d remaining)",
+                                percent, segment_idx, total_segments, segments_remaining,
                             )
                             
                             if progress_callback:
                                 progress_callback(progress)
                     
-                    elif event_data.get("type") == "transcript.text.done":
+                    elif event_type == "transcript.text.delta":
+                        delta = event_data.get("delta", "")
+                        all_text.append(delta)
+                        segments_received += 1
+                    
+                    elif event_type == "transcript.text.done":
                         logger.info("Transcription streaming complete: %d segments", segments_received)
                         
                 except json.JSONDecodeError:
@@ -759,26 +780,41 @@ def process_audio(
     vad_result = get_vad_segments(audio_path)
     
     if vad_result:
+        segment_count = vad_result.get("segment_count", 0)
+        speech_seconds = vad_result.get("total_speech_seconds", 0)
         logger.info(
             "VAD analysis: %d speech segments, %.1fs of speech",
-            vad_result.get("segment_count", 0),
-            vad_result.get("total_speech_seconds", 0),
+            segment_count,
+            speech_seconds,
         )
+        # Update status with VAD info for /status endpoint
+        set_stage("analyzing", {
+            "vad_complete": True,
+            "segment_count": segment_count,
+            "speech_seconds": speech_seconds,
+        })
     else:
         logger.warning("VAD unavailable, progress tracking disabled")
+        set_stage("analyzing", {"vad_complete": False})
     
     check_cancel()
     
-    # Step 1: Transcription
+    # Step 1: Transcription (streaming with VAD-based progress)
     set_stage("transcribing")
     
     def on_transcription_progress(progress: dict) -> None:
         set_stage("transcribing", progress)
     
-    transcript = transcribe_with_speaches(
+    # Pass VAD segments to streaming transcription for progress tracking
+    vad_segments = vad_result.get("segments", []) if vad_result else []
+    total_duration = vad_result.get("total_speech_seconds", 0) if vad_result else 0
+    
+    transcript = transcribe_with_speaches_streaming(
         audio_path,
         language=language,
         progress_callback=on_transcription_progress,
+        vad_segments=vad_segments,
+        total_duration=total_duration,
     )
     
     logger.info(
@@ -987,7 +1023,9 @@ def transcribe() -> Response:
             with _status_lock:
                 _status["stage"] = stage
                 if progress:
-                    if stage == "transcribing":
+                    if stage == "analyzing":
+                        _status["vad_info"] = progress
+                    elif stage == "transcribing":
                         _status["transcription_progress"] = progress
                     elif stage == "diarizing":
                         _status["diarization_progress"] = progress
@@ -1023,6 +1061,7 @@ def transcribe() -> Response:
                 "stage": None,
                 "file": None,
                 "file_size_bytes": None,
+                "vad_info": None,
                 "transcription_progress": None,
                 "diarization_progress": None,
                 "job_id": None,
@@ -1051,6 +1090,9 @@ def transcribe() -> Response:
                 "state": "idle",
                 "stage": None,
                 "error": None,
+                "vad_info": None,
+                "transcription_progress": None,
+                "diarization_progress": None,
                 "job_id": None,
             })
         
@@ -1079,6 +1121,9 @@ def transcribe() -> Response:
                 "state": "error",
                 "stage": None,
                 "error": str(exc),
+                "vad_info": None,
+                "transcription_progress": None,
+                "diarization_progress": None,
                 "job_id": None,
             })
         
