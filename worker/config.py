@@ -54,6 +54,12 @@ class Settings(BaseSettings):
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     log_format: Literal["json", "console"] = "json"
 
+    # Metrics
+    metrics_port: int = Field(
+        default=9090,
+        description="Port for Prometheus metrics endpoint",
+    )
+
 
 # Global settings instance
 _settings: Settings | None = None

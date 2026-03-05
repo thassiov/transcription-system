@@ -5,6 +5,8 @@ httpx>=0.26.0
 pydantic>=2.5.0
 pydantic-settings>=2.1.0
 structlog>=24.1.0
+prometheus-client>=0.19.0
+aiohttp>=3.9.0
 
 # Legacy Flask server (to be removed)
 flask>=3.0.0

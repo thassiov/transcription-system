@@ -1,20 +1,32 @@
-"""PGQueuer worker entry point."""
+"""PGQueuer worker entry point with Prometheus metrics."""
 
 import asyncio
 import json
 import signal
 import sys
-from pathlib import Path
-from typing import Any
+import time
+import uuid
+from contextlib import asynccontextmanager
+from typing import AsyncIterator
 
 import asyncpg
+from aiohttp import web
 from pgqueuer import PgQueuer
 from pgqueuer.db import AsyncpgDriver
 from pgqueuer.models import Job
+from prometheus_client import generate_latest
 
+from worker import __version__
 from worker.broker_client import BrokerClient
 from worker.config import get_settings
 from worker.logging import configure_logging, get_logger
+from worker.metrics import (
+    ERRORS_TOTAL,
+    JOB_DURATION_SECONDS,
+    JOBS_IN_PROGRESS,
+    JOBS_PROCESSED_TOTAL,
+    init_worker_info,
+)
 from worker.progress import ProgressReporter
 from worker.speaches_client import SpeachesClient
 from worker.transcribe import TranscriptionError, process_job
@@ -22,27 +34,56 @@ from worker.transcribe import TranscriptionError, process_job
 logger = get_logger(__name__)
 
 
-async def create_worker() -> PgQueuer:
+async def metrics_handler(request: web.Request) -> web.Response:
+    """Prometheus metrics endpoint handler."""
+    metrics_output = generate_latest()
+    return web.Response(
+        body=metrics_output,
+        content_type="text/plain; version=0.0.4; charset=utf-8",
+    )
+
+
+async def health_handler(request: web.Request) -> web.Response:
+    """Health check endpoint handler."""
+    return web.Response(
+        body=json.dumps({"status": "healthy", "version": __version__}),
+        content_type="application/json",
+    )
+
+
+async def start_metrics_server(port: int = 9090) -> web.AppRunner:
+    """Start the metrics HTTP server.
+
+    Args:
+        port: Port to listen on
+
+    Returns:
+        AppRunner for cleanup
+    """
+    app = web.Application()
+    app.router.add_get("/metrics", metrics_handler)
+    app.router.add_get("/health", health_handler)
+
+    runner = web.AppRunner(app)
+    await runner.setup()
+
+    site = web.TCPSite(runner, "0.0.0.0", port)  # noqa: S104
+    await site.start()
+
+    logger.info("Metrics server started", port=port)
+    return runner
+
+
+async def create_worker(conn: asyncpg.Connection) -> PgQueuer:
     """Create and configure the PGQueuer worker.
+
+    Args:
+        conn: Database connection
 
     Returns:
         Configured PgQueuer instance
     """
-    configure_logging()
     settings = get_settings()
-
-    logger.info(
-        "Starting Echo Worker",
-        database=settings.database_url.split("@")[-1],  # Log without password
-        broker=settings.broker_url,
-        speaches=settings.speaches_url,
-    )
-
-    # Ensure temp directory exists
-    settings.temp_dir.mkdir(parents=True, exist_ok=True)
-
-    # Connect to PostgreSQL
-    conn = await asyncpg.connect(settings.database_url)
     driver = AsyncpgDriver(conn)
 
     # Create PGQueuer instance
@@ -58,18 +99,26 @@ async def create_worker() -> PgQueuer:
         """
         job_id = str(job.id)
         log = logger.bind(job_id=job_id)
+        start_time = time.monotonic()
 
         log.info("Job picked from queue")
+        JOBS_IN_PROGRESS.inc()
 
         # Parse payload
         try:
             payload = json.loads(job.payload.decode() if isinstance(job.payload, bytes) else job.payload)
         except (json.JSONDecodeError, AttributeError) as e:
             log.error("Invalid job payload", error=str(e))
+            JOBS_PROCESSED_TOTAL.labels(status="failed").inc()
+            ERRORS_TOTAL.labels(error_type="payload").inc()
+            JOBS_IN_PROGRESS.dec()
             raise ValueError(f"Invalid job payload: {e}") from e
 
         file_id = payload.get("file_id")
         if not file_id:
+            JOBS_PROCESSED_TOTAL.labels(status="failed").inc()
+            ERRORS_TOTAL.labels(error_type="payload").inc()
+            JOBS_IN_PROGRESS.dec()
             raise ValueError("Missing file_id in payload")
 
         options = {
@@ -95,19 +144,30 @@ async def create_worker() -> PgQueuer:
                 temp_dir=settings.temp_dir,
             )
 
-            log.info("Job completed successfully")
+            duration = time.monotonic() - start_time
+            log.info("Job completed successfully", duration_seconds=round(duration, 2))
+
+            JOBS_PROCESSED_TOTAL.labels(status="successful").inc()
+            JOB_DURATION_SECONDS.observe(duration)
 
         except TranscriptionError as e:
             log.error("Transcription failed", error=str(e))
             await progress.failed(str(e))
+
+            JOBS_PROCESSED_TOTAL.labels(status="failed").inc()
+            ERRORS_TOTAL.labels(error_type="transcription").inc()
             raise
 
         except Exception as e:
             log.exception("Unexpected error")
             await progress.failed(f"Unexpected error: {e}")
+
+            JOBS_PROCESSED_TOTAL.labels(status="failed").inc()
+            ERRORS_TOTAL.labels(error_type="unknown").inc()
             raise
 
         finally:
+            JOBS_IN_PROGRESS.dec()
             await broker.close()
             await speaches.close()
 
@@ -117,25 +177,56 @@ async def create_worker() -> PgQueuer:
 
 async def run_worker() -> None:
     """Run the worker until interrupted."""
-    pgq = await create_worker()
+    configure_logging()
+    settings = get_settings()
 
-    # Set up signal handlers for graceful shutdown
-    stop_event = asyncio.Event()
+    # Generate worker ID
+    worker_id = f"worker-{uuid.uuid4().hex[:8]}"
+    init_worker_info(__version__, worker_id)
 
-    def signal_handler() -> None:
-        logger.info("Shutdown signal received")
-        stop_event.set()
+    logger.info(
+        "Starting Echo Worker",
+        worker_id=worker_id,
+        version=__version__,
+        database=settings.database_url.split("@")[-1],  # Log without password
+        broker=settings.broker_url,
+        speaches=settings.speaches_url,
+        metrics_port=settings.metrics_port,
+    )
 
-    loop = asyncio.get_event_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, signal_handler)
+    # Ensure temp directory exists
+    settings.temp_dir.mkdir(parents=True, exist_ok=True)
 
-    logger.info("Worker running, waiting for jobs...")
+    # Start metrics server
+    metrics_runner = await start_metrics_server(settings.metrics_port)
+
+    # Connect to PostgreSQL
+    conn = await asyncpg.connect(settings.database_url)
 
     try:
+        # Create worker
+        pgq = await create_worker(conn)
+
+        # Set up signal handlers for graceful shutdown
+        stop_event = asyncio.Event()
+
+        def signal_handler() -> None:
+            logger.info("Shutdown signal received")
+            stop_event.set()
+
+        loop = asyncio.get_event_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(sig, signal_handler)
+
+        logger.info("Worker running, waiting for jobs...")
+
         # Run until stop event is set
         await pgq.run(stop_event=stop_event)
+
     finally:
+        logger.info("Shutting down...")
+        await conn.close()
+        await metrics_runner.cleanup()
         logger.info("Worker stopped")
 
 
