@@ -67,6 +67,9 @@ echo-worker = "worker.main:main"
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.build.targets.wheel]
+packages = ["broker", "worker", "client"]
+
 # =============================================================================
 # RUFF - Linting & Formatting
 # =============================================================================
@@ -133,6 +136,7 @@ ignore = [
     "PLR2004",  # magic value comparison - too noisy
     "S104",     # binding to all interfaces - intentional for servers
     "B008",     # function call in default argument - common in FastAPI
+    "ASYNC240", # pathlib in async - we use asyncio not trio, file ops are quick
 ]
 
 [tool.ruff.lint.per-file-ignores]
