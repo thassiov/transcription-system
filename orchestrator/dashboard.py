@@ -192,7 +192,7 @@ def _upload_dir_used_bytes() -> int:
 def scan_directory_status(config: dict) -> dict:
     """Scan directories and return current status"""
     watch_config = config.get("watch", {})
-    directories = watch_config.get("directories", [])
+    directories = watch_config.get("directories") or []
     extensions = watch_config.get("extensions", [".mp4", ".mkv", ".webm"])
     marker_ext = config.get("processing", {}).get("marker_extension", ".transcribed")
 

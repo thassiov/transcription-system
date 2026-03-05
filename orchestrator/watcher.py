@@ -152,7 +152,7 @@ class TranscriptionOrchestrator:
         return file_path.with_suffix(file_path.suffix + ext)
 
     def _load_processed_files(self) -> None:
-        dirs = self.config.get("watch", {}).get("directories", [])
+        dirs = self.config.get("watch", {}).get("directories") or []
         marker_ext = self.config.get("processing", {}).get("marker_extension", ".transcribed")
         for d in dirs:
             dp = Path(d)
@@ -503,7 +503,7 @@ class TranscriptionOrchestrator:
     def _scan_directories(self) -> list[Path]:
         """Return eligible files sorted by modification time (oldest first)."""
         new_files: list[Path] = []
-        for d in self.config.get("watch", {}).get("directories", []):
+        for d in (self.config.get("watch", {}).get("directories") or []):
             dp = Path(d)
             if not dp.exists():
                 logger.warning("Watch directory not found: %s", dp)
@@ -571,7 +571,7 @@ class TranscriptionOrchestrator:
         poll = self.config.get("processing", {}).get("poll_interval", 30)
         logger.info(
             "Starting orchestrator — dirs=%s server=%s poll=%ds",
-            self.config.get("watch", {}).get("directories", []),
+            self.config.get("watch", {}).get("directories") or [],
             self.config.get("whisper_server", {}).get("url"),
             poll,
         )
