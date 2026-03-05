@@ -1,3 +1,12 @@
-flask>=2.0
-flask-cors>=4.0
-requests>=2.28
+# PGQueuer worker dependencies
+pgqueuer>=0.12.0
+asyncpg>=0.29.0
+httpx>=0.26.0
+pydantic>=2.5.0
+pydantic-settings>=2.1.0
+structlog>=24.1.0
+
+# Legacy Flask server (to be removed)
+flask>=3.0.0
+flask-cors>=4.0.0
+requests>=2.31.0

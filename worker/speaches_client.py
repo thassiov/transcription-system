@@ -1,0 +1,254 @@
+"""HTTP client for Speaches transcription service."""
+
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from worker.logging import get_logger
+
+logger = get_logger(__name__)
+
+
+class SpeachesError(Exception):
+    """Error from Speaches service."""
+
+
+class SpeachesClient:
+    """Client for Speaches transcription and diarization.
+
+    Uses the OpenAI-compatible API for transcription and the built-in
+    ONNX diarization for speaker identification.
+    """
+
+    def __init__(
+        self,
+        base_url: str,
+        model: str = "Systran/faster-whisper-small",
+        timeout: float = 3600,
+    ) -> None:
+        """Initialize the Speaches client.
+
+        Args:
+            base_url: Speaches service URL
+            model: Whisper model to use
+            timeout: Request timeout in seconds (default 1 hour for long files)
+        """
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.timeout = timeout
+        self._client: httpx.AsyncClient | None = None
+
+    async def _get_client(self) -> httpx.AsyncClient:
+        """Get or create the HTTP client."""
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                timeout=httpx.Timeout(self.timeout),
+            )
+        return self._client
+
+    async def check_health(self) -> bool:
+        """Check if Speaches is healthy.
+
+        Returns:
+            True if healthy, False otherwise
+        """
+        try:
+            client = await self._get_client()
+            response = await client.get(f"{self.base_url}/health")
+            return response.status_code == 200
+        except Exception:
+            return False
+
+    async def transcribe(
+        self,
+        audio_path: Path,
+        language: str | None = None,
+    ) -> dict[str, Any]:
+        """Transcribe audio file.
+
+        Args:
+            audio_path: Path to audio file (WAV)
+            language: Language code or None for auto-detection
+
+        Returns:
+            Transcription result with segments and words
+
+        Raises:
+            SpeachesError: If transcription fails
+        """
+        url = f"{self.base_url}/v1/audio/transcriptions"
+        log = logger.bind(audio_path=str(audio_path))
+
+        log.info("Starting transcription")
+
+        try:
+            client = await self._get_client()
+
+            with open(audio_path, "rb") as f:
+                files = {"file": (audio_path.name, f, "audio/wav")}
+                data: dict[str, str] = {
+                    "model": self.model,
+                    "response_format": "verbose_json",
+                    "timestamp_granularities[]": "word",
+                }
+
+                if language and language != "auto":
+                    data["language"] = language
+
+                response = await client.post(url, files=files, data=data)
+                response.raise_for_status()
+
+            result = response.json()
+
+            # Normalize response format
+            words = result.get("words", [])
+            if not words and "segments" in result:
+                # Extract words from segments
+                for seg in result.get("segments", []):
+                    for w in seg.get("words", []):
+                        words.append({
+                            "word": w.get("word", ""),
+                            "start": w.get("start", 0),
+                            "end": w.get("end", 0),
+                        })
+
+            log.info(
+                "Transcription complete",
+                duration=result.get("duration", 0),
+                word_count=len(words),
+            )
+
+            return {
+                "text": result.get("text", ""),
+                "words": words,
+                "segments": result.get("segments", []),
+                "language": result.get("language", "en"),
+                "duration": result.get("duration", 0),
+            }
+
+        except httpx.HTTPStatusError as e:
+            raise SpeachesError(f"Transcription failed: {e.response.status_code}") from e
+        except httpx.RequestError as e:
+            raise SpeachesError(f"Connection error: {e}") from e
+
+    async def diarize(self, audio_path: Path) -> list[dict[str, Any]]:
+        """Run speaker diarization on audio.
+
+        Args:
+            audio_path: Path to audio file
+
+        Returns:
+            List of speaker segments with start, end, and speaker fields
+
+        Raises:
+            SpeachesError: If diarization fails
+        """
+        url = f"{self.base_url}/v1/audio/diarization"
+        log = logger.bind(audio_path=str(audio_path))
+
+        log.info("Starting diarization")
+
+        try:
+            client = await self._get_client()
+
+            with open(audio_path, "rb") as f:
+                files = {"file": (audio_path.name, f, "audio/wav")}
+                data = {"response_format": "json"}
+
+                response = await client.post(url, files=files, data=data)
+                response.raise_for_status()
+
+            result = response.json()
+            segments = result.get("segments", [])
+
+            log.info("Diarization complete", segment_count=len(segments))
+
+            return segments  # type: ignore[no-any-return]
+
+        except httpx.HTTPStatusError as e:
+            raise SpeachesError(f"Diarization failed: {e.response.status_code}") from e
+        except httpx.RequestError as e:
+            raise SpeachesError(f"Connection error: {e}") from e
+
+    async def close(self) -> None:
+        """Close the HTTP client."""
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+
+
+def merge_transcript_with_speakers(
+    transcript: dict[str, Any],
+    speaker_segments: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Merge transcription with speaker diarization.
+
+    Assigns speaker labels to words based on timing, then groups
+    consecutive words by speaker into segments.
+
+    Args:
+        transcript: Transcription result with words
+        speaker_segments: Speaker segments from diarization
+
+    Returns:
+        Merged transcript with speaker labels
+    """
+    words = transcript.get("words", [])
+
+    if not words or not speaker_segments:
+        return transcript
+
+    # Assign speaker to each word
+    for word in words:
+        word_mid = (word.get("start", 0) + word.get("end", 0)) / 2
+
+        speaker = "UNKNOWN"
+        for seg in speaker_segments:
+            if seg["start"] <= word_mid <= seg["end"]:
+                speaker = seg["speaker"]
+                break
+
+        word["speaker"] = speaker
+
+    # Group words into segments by speaker
+    segments: list[dict[str, Any]] = []
+    current_segment: dict[str, Any] | None = None
+
+    for word in words:
+        speaker = word.get("speaker", "UNKNOWN")
+
+        if current_segment is None or current_segment["speaker"] != speaker:
+            if current_segment:
+                segments.append(current_segment)
+
+            current_segment = {
+                "start": word.get("start", 0),
+                "end": word.get("end", 0),
+                "speaker": speaker,
+                "text": word.get("word", ""),
+                "words": [word],
+            }
+        else:
+            current_segment["end"] = word.get("end", 0)
+            current_segment["text"] += " " + word.get("word", "")
+            current_segment["words"].append(word)
+
+    if current_segment:
+        segments.append(current_segment)
+
+    # Clean up text
+    for seg in segments:
+        seg["text"] = seg["text"].strip()
+
+    # Extract unique speakers
+    speakers = list(dict.fromkeys(seg["speaker"] for seg in segments))
+
+    return {
+        "text": transcript.get("text", ""),
+        "segments": segments,
+        "speakers": speakers,
+        "language": transcript.get("language", "en"),
+        "duration": transcript.get("duration", 0),
+        "words": words,
+    }
