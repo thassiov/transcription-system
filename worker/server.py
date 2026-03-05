@@ -1,12 +1,12 @@
 """
-Transcription Worker Coordinator (v3)
+Transcription Worker Coordinator (v4)
 
 A thin coordination layer that orchestrates transcription and diarization
-by calling external services (Speaches for STT, Pyannote for diarization).
+using Speaches for both STT and speaker diarization.
 
 This replaces the monolithic whisper-server with a microservices approach:
 - Speaches: OpenAI-compatible transcription with streaming + built-in VAD
-- Pyannote: Speaker diarization with progress updates
+- Speaches: ONNX-based speaker diarization (via onnx-diarization)
 
 The worker receives audio files, coordinates the pipeline, merges results,
 and provides real-time progress updates to the orchestrator.
@@ -16,7 +16,6 @@ transcription. Speaches provides this via /v1/audio/speech/timestamps.
 
 Environment variables:
     SPEACHES_URL        Speaches server URL (default: http://speaches:8000)
-    PYANNOTE_URL        Pyannote server URL (default: http://pyannote:5000)
     PORT                Server port (default: 9000)
 """
 
@@ -72,7 +71,6 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 SPEACHES_URL = os.environ.get("SPEACHES_URL", "http://speaches:8000")
-PYANNOTE_URL = os.environ.get("PYANNOTE_URL", "http://pyannote:5000")
 PORT = int(os.environ.get("PORT", "9000"))
 
 # VAD settings for transcription endpoint (requires patched Speaches)
@@ -208,14 +206,7 @@ def check_speaches() -> dict:
         return {"status": "error", "error": str(exc)}
 
 
-def check_pyannote() -> dict:
-    """Check Pyannote service health."""
-    try:
-        resp = requests.get(f"{PYANNOTE_URL}/health", timeout=5)
-        resp.raise_for_status()
-        return {"status": "ok", **resp.json()}
-    except Exception as exc:
-        return {"status": "error", "error": str(exc)}
+
 
 
 # ---------------------------------------------------------------------------
@@ -416,69 +407,69 @@ def transcribe_with_speaches_streaming(
 
 
 # ---------------------------------------------------------------------------
-# Diarization via Pyannote
+# Diarization via Speaches (ONNX-based)
 # ---------------------------------------------------------------------------
 
 
-def diarize_with_pyannote(
+def diarize_with_speaches(
     audio_path: str,
     progress_callback: Optional[Callable[[dict], None]] = None,
 ) -> list[dict]:
     """
-    Run speaker diarization using Pyannote server.
+    Run speaker diarization using Speaches' built-in ONNX diarization.
     
-    If progress_callback is provided, uses streaming endpoint for progress updates.
+    Uses onnx-diarization under the hood (wespeaker embeddings + segmentation).
+    Note: Speaches diarization doesn't support streaming progress (yet).
     
     Returns:
         [{"start": float, "end": float, "speaker": str}, ...]
     """
-    logger.info("Calling Pyannote for diarization: %s", audio_path)
+    logger.info("Calling Speaches for diarization: %s", audio_path)
     
+    # Speaches diarization is synchronous (no streaming progress)
+    # Send initial progress to indicate diarization started
     if progress_callback:
-        # Use streaming endpoint
-        with open(audio_path, "rb") as f:
-            resp = requests.post(
-                f"{PYANNOTE_URL}/diarize/stream",
-                files={"file": (Path(audio_path).name, f, "audio/flac")},
-                stream=True,
-                timeout=3600,
-            )
-        
-        resp.raise_for_status()
-        
-        segments = []
-        for line in resp.iter_lines():
-            if line:
-                line = line.decode("utf-8")
-                if line.startswith("data: "):
-                    data = json.loads(line[6:])
-                    if data.get("done"):
-                        if data.get("error"):
-                            raise RuntimeError(data["error"])
-                        segments = data.get("segments", [])
-                        break
-                    elif not data.get("keepalive"):
-                        # Progress update
-                        progress_callback(data)
-        
-        return segments
+        progress_callback({
+            "stage": "diarizing",
+            "percent": 0,
+            "message": "Starting diarization...",
+        })
     
-    else:
-        # Use synchronous endpoint
-        with open(audio_path, "rb") as f:
-            resp = requests.post(
-                f"{PYANNOTE_URL}/diarize",
-                files={"file": (Path(audio_path).name, f, "audio/flac")},
-                timeout=3600,
-            )
-        
-        resp.raise_for_status()
-        result = resp.json()
-        
-        if not result.get("success"):
-            raise RuntimeError(result.get("error", "Diarization failed"))
-        
-        return result.get("segments", [])
+    # Detect MIME type
+    ext = Path(audio_path).suffix.lower()
+    mime_types = {
+        ".wav": "audio/wav",
+        ".mp3": "audio/mpeg",
+        ".flac": "audio/flac",
+        ".m4a": "audio/mp4",
+        ".ogg": "audio/ogg",
+        ".webm": "audio/webm",
+    }
+    mime_type = mime_types.get(ext, "audio/wav")
+    
+    with open(audio_path, "rb") as f:
+        resp = requests.post(
+            f"{SPEACHES_URL}/v1/audio/diarization",
+            files={"file": (Path(audio_path).name, f, mime_type)},
+            data={"response_format": "json"},
+            timeout=3600,
+        )
+    
+    resp.raise_for_status()
+    result = resp.json()
+    
+    # Speaches returns: {"duration": float, "segments": [...]}
+    segments = result.get("segments", [])
+    
+    # Send completion progress
+    if progress_callback:
+        progress_callback({
+            "stage": "diarizing",
+            "percent": 100,
+            "message": f"Diarization complete: {len(segments)} segments",
+        })
+    
+    return segments
 
 
 # ---------------------------------------------------------------------------
@@ -635,7 +626,7 @@ def process_audio(
         def on_diarization_progress(progress: dict) -> None:
             set_stage("diarizing", progress)
         
-        speaker_segments = diarize_with_pyannote(
+        speaker_segments = diarize_with_speaches(
             audio_path,
             progress_callback=on_diarization_progress,
         )
@@ -697,7 +688,6 @@ def health_check() -> Response:
         "state": state,
         "services": {
             "speaches": check_speaches(),
-            "pyannote": check_pyannote(),
         },
     }
     
@@ -986,14 +976,11 @@ def prometheus_metrics() -> Response:
 if __name__ == "__main__":
     logger.info("Starting Transcription Worker Coordinator")
     logger.info("Speaches URL: %s", SPEACHES_URL)
-    logger.info("Pyannote URL: %s", PYANNOTE_URL)
     logger.info("Port: %d", PORT)
     
     # Check services on startup
     logger.info("Checking downstream services...")
     speaches_status = check_speaches()
-    pyannote_status = check_pyannote()
     logger.info("Speaches: %s", speaches_status.get("status"))
-    logger.info("Pyannote: %s", pyannote_status.get("status"))
     
     app.run(host="0.0.0.0", port=PORT, threaded=True)

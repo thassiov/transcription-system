@@ -1,30 +1,21 @@
-# Transcription Worker Stack (v3)
+# Transcription Worker Stack (v4)
 #
-# Three-container microservices architecture:
+# Two-container microservices architecture:
 # - worker: Coordination layer (receives requests, orchestrates pipeline)
-# - speaches: Speech-to-text (faster-whisper, OpenAI-compatible API) + built-in VAD
-# - pyannote: Speaker diarization
+# - speaches: Speech-to-text + speaker diarization (ONNX-based)
 #
-# GPU sharing: Speaches and Pyannote both need GPU access.
-# With GTX 1650 (4GB VRAM), they run sequentially (worker coordinates).
-#
-# VAD (Voice Activity Detection) is provided by Speaches' built-in endpoint
-# at /v1/audio/speech/timestamps - no separate container needed.
+# Speaches handles both transcription (faster-whisper) and diarization
+# (onnx-diarization with wespeaker embeddings). No separate pyannote needed.
 #
 # Usage:
 #   docker-compose up -d
-#
-# Environment:
-#   HF_TOKEN - HuggingFace token for pyannote models (required)
-
-version: '3.8'
 
 services:
   # -------------------------------------------------------------------------
   # Worker Coordinator
   # -------------------------------------------------------------------------
   # Receives transcription requests from orchestrator, coordinates the
-  # pipeline by calling Speaches and Pyannote, merges results.
+  # pipeline by calling Speaches for both STT and diarization, merges results.
   # -------------------------------------------------------------------------
   worker:
     build:
@@ -35,13 +26,11 @@ services:
       - "9000:9000"
     environment:
       - SPEACHES_URL=http://speaches:8000
-      - PYANNOTE_URL=http://pyannote:5000
       - PORT=9000
     volumes:
       - worker_data:/data
     depends_on:
       - speaches
-      - pyannote
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9000/health"]
@@ -51,10 +40,10 @@ services:
       start_period: 10s
 
   # -------------------------------------------------------------------------
-  # Speaches (Speech-to-Text)
+  # Speaches (Speech-to-Text + Diarization)
   # -------------------------------------------------------------------------
   # OpenAI-compatible Whisper API using faster-whisper.
-  # Provides streaming transcription with word-level timestamps.
+  # Also provides ONNX-based speaker diarization via /v1/audio/diarization.
   #
   # PATCHED: We mount a patch script that modifies stt.py and whisper.py at
   # startup to expose VAD options and emit progress events during streaming.
@@ -98,45 +87,9 @@ services:
       retries: 3
       start_period: 120s  # Model loading takes time
 
-  # -------------------------------------------------------------------------
-  # Pyannote (Speaker Diarization)
-  # -------------------------------------------------------------------------
-  # Speaker diarization using pyannote.audio.
-  # Identifies "who spoke when" in the audio.
-  # -------------------------------------------------------------------------
-  pyannote:
-    build:
-      context: ../pyannote-server
-      dockerfile: Dockerfile
-    container_name: pyannote
-    environment:
-      - HF_TOKEN=${HF_TOKEN}
-      - DEVICE=cuda
-      - PORT=5000
-      # Use community model (smaller, faster)
-      # Alternative: pyannote/speaker-diarization-3.1 (better quality)
-      - DIARIZATION_MODEL=pyannote/speaker-diarization-3.1
-    volumes:
-      - hf_cache:/root/.cache/huggingface
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 120s  # Model loading takes time
-
 volumes:
   # Persistent storage for metrics
   worker_data:
   
-  # Shared HuggingFace model cache
-  # Both services download models here, avoiding duplicate downloads
+  # HuggingFace model cache
   hf_cache:
