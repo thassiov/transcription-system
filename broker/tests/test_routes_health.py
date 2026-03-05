@@ -1,26 +1,33 @@
 """Tests for health endpoints."""
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
 
-from broker.main import create_app
 from broker.models import QueueStats
+from broker.services.job_service import get_job_service
+from broker.services.storage import get_storage_service
+from broker.tests.conftest import create_test_app
 
 
 class TestHealthEndpoint:
     """Test /health endpoint."""
 
     @pytest.fixture
-    def client_with_mocks(self, test_settings):
+    def client_with_mocks(self, test_settings, mock_storage_service):
         """Create test client with mocked dependencies."""
-        app = create_app()
+        app = create_test_app()
+
+        # Override storage service dependency
+        app.dependency_overrides[get_storage_service] = lambda: mock_storage_service
 
         with patch("broker.routes.health.check_connection") as mock_db:
             mock_db.return_value = True
             with TestClient(app, raise_server_exceptions=False) as client:
                 yield client, mock_db
+
+        app.dependency_overrides.clear()
 
     def test_health_healthy(self, client_with_mocks):
         """Test health endpoint when all systems healthy."""
@@ -54,18 +61,22 @@ class TestMetricsEndpoint:
     @pytest.fixture
     def client_with_job_service(self, test_settings, mock_job_service):
         """Create test client with mocked job service."""
-        app = create_app()
+        app = create_test_app()
 
-        with patch("broker.routes.health.get_job_service") as mock_get:
-            mock_get.return_value = mock_job_service
-            mock_job_service.get_queue_stats.return_value = QueueStats(
-                pending=5,
-                processing=1,
-                completed_today=10,
-                failed_today=1,
-            )
-            with TestClient(app, raise_server_exceptions=False) as client:
-                yield client
+        mock_job_service.get_queue_stats.return_value = QueueStats(
+            pending=5,
+            processing=1,
+            completed_today=10,
+            failed_today=1,
+        )
+
+        # Override dependency
+        app.dependency_overrides[get_job_service] = lambda: mock_job_service
+
+        with TestClient(app, raise_server_exceptions=False) as client:
+            yield client
+
+        app.dependency_overrides.clear()
 
     def test_metrics_format(self, client_with_job_service):
         """Test that metrics are in Prometheus format."""
@@ -85,19 +96,23 @@ class TestDashboardStatusEndpoint:
     @pytest.fixture
     def client_with_job_service(self, test_settings, mock_job_service):
         """Create test client with mocked job service."""
-        app = create_app()
+        app = create_test_app()
 
-        with patch("broker.routes.health.get_job_service") as mock_get:
-            mock_get.return_value = mock_job_service
-            mock_job_service.get_queue_stats.return_value = QueueStats(
-                pending=5,
-                processing=1,
-                completed_today=10,
-                failed_today=1,
-            )
-            mock_job_service.list_jobs.return_value = ([], 0)
-            with TestClient(app, raise_server_exceptions=False) as client:
-                yield client
+        mock_job_service.get_queue_stats.return_value = QueueStats(
+            pending=5,
+            processing=1,
+            completed_today=10,
+            failed_today=1,
+        )
+        mock_job_service.list_jobs.return_value = ([], 0)
+
+        # Override dependency
+        app.dependency_overrides[get_job_service] = lambda: mock_job_service
+
+        with TestClient(app, raise_server_exceptions=False) as client:
+            yield client
+
+        app.dependency_overrides.clear()
 
     def test_dashboard_status(self, client_with_job_service):
         """Test dashboard status endpoint."""

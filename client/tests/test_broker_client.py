@@ -170,3 +170,270 @@ def respx_mock():
 
     with respx.mock:
         yield
+
+
+class TestBrokerClientUpload:
+    """Test BrokerClient upload method."""
+
+    @pytest.mark.asyncio
+    async def test_upload_success(
+        self, mock_settings: None, respx_mock: pytest.fixture, tmp_path: Path
+    ) -> None:
+        """Test successful file upload."""
+        import respx
+
+        respx.post("http://test-broker:8080/upload").mock(
+            return_value=httpx.Response(202, json={
+                "job_id": "job-123",
+                "status": "queued",
+                "original_name": "test.wav",
+                "duration_seconds": 60.0,
+                "file_size_bytes": 44,
+                "message": "Queued",
+            })
+        )
+
+        # Create test file
+        audio_file = tmp_path / "test.wav"
+        audio_file.write_bytes(b"RIFF" + b"\x00" * 40)
+
+        async with BrokerClient() as client:
+            result = await client.upload(audio_file)
+
+        assert result.job_id == "job-123"
+        assert result.status == "queued"
+
+    @pytest.mark.asyncio
+    async def test_upload_with_options(
+        self, mock_settings: None, respx_mock: pytest.fixture, tmp_path: Path
+    ) -> None:
+        """Test upload with custom options."""
+        import respx
+
+        respx.post("http://test-broker:8080/upload").mock(
+            return_value=httpx.Response(202, json={
+                "job_id": "job-123",
+                "status": "queued",
+                "original_name": "custom.wav",
+                "duration_seconds": None,
+                "file_size_bytes": 44,
+                "message": "",
+            })
+        )
+
+        audio_file = tmp_path / "test.wav"
+        audio_file.write_bytes(b"RIFF" + b"\x00" * 40)
+
+        async with BrokerClient() as client:
+            result = await client.upload(
+                audio_file,
+                original_name="custom.wav",
+                options={"language": "en"},
+            )
+
+        assert result.original_name == "custom.wav"
+
+    @pytest.mark.asyncio
+    async def test_upload_error_response(
+        self, mock_settings: None, respx_mock: pytest.fixture, tmp_path: Path
+    ) -> None:
+        """Test upload when broker returns error."""
+        import respx
+
+        respx.post("http://test-broker:8080/upload").mock(
+            return_value=httpx.Response(400, json={"error": "Invalid file"})
+        )
+
+        audio_file = tmp_path / "test.wav"
+        audio_file.write_bytes(b"RIFF" + b"\x00" * 40)
+
+        async with BrokerClient() as client:
+            with pytest.raises(BrokerError) as exc_info:
+                await client.upload(audio_file)
+
+        assert exc_info.value.status_code == 400
+
+
+class TestBrokerClientGetJob:
+    """Test BrokerClient get_job method."""
+
+    @pytest.mark.asyncio
+    async def test_get_job_success(
+        self, mock_settings: None, respx_mock: pytest.fixture
+    ) -> None:
+        """Test getting job status."""
+        import respx
+
+        respx.get("http://test-broker:8080/jobs/job-123").mock(
+            return_value=httpx.Response(200, json={
+                "job_id": "job-123",
+                "status": "successful",
+                "original_name": "test.wav",
+                "duration_seconds": 60.0,
+                "created_at": "2026-03-05T10:00:00Z",
+                "completed_at": "2026-03-05T10:01:00Z",
+                "processing_time_seconds": 60.0,
+                "result": {"word_count": 100},
+            })
+        )
+
+        async with BrokerClient() as client:
+            result = await client.get_job("job-123")
+
+        assert result.job_id == "job-123"
+        assert result.status == "successful"
+
+    @pytest.mark.asyncio
+    async def test_get_job_not_found(
+        self, mock_settings: None, respx_mock: pytest.fixture
+    ) -> None:
+        """Test getting non-existent job."""
+        import respx
+
+        respx.get("http://test-broker:8080/jobs/missing").mock(
+            return_value=httpx.Response(404)
+        )
+
+        async with BrokerClient() as client:
+            with pytest.raises(BrokerError) as exc_info:
+                await client.get_job("missing")
+
+        assert exc_info.value.status_code == 404
+
+
+class TestBrokerClientBatchStatus:
+    """Test BrokerClient get_jobs_batch method."""
+
+    @pytest.mark.asyncio
+    async def test_batch_empty_list(self, mock_settings: None) -> None:
+        """Test batch with empty list."""
+        async with BrokerClient() as client:
+            result = await client.get_jobs_batch([])
+
+        assert result == {}
+
+    @pytest.mark.asyncio
+    async def test_batch_success(
+        self, mock_settings: None, respx_mock: pytest.fixture
+    ) -> None:
+        """Test batch status check."""
+        import respx
+
+        respx.post("http://test-broker:8080/jobs/batch").mock(
+            return_value=httpx.Response(200, json={
+                "jobs": {
+                    "job-1": {"status": "successful"},
+                    "job-2": {"status": "queued"},
+                }
+            })
+        )
+
+        async with BrokerClient() as client:
+            result = await client.get_jobs_batch(["job-1", "job-2"])
+
+        assert len(result) == 2
+        assert result["job-1"].status == "successful"
+        assert result["job-2"].status == "queued"
+
+
+class TestBrokerClientDownloadResult:
+    """Test BrokerClient download_result method."""
+
+    @pytest.mark.asyncio
+    async def test_download_success(
+        self, mock_settings: None, respx_mock: pytest.fixture
+    ) -> None:
+        """Test downloading transcription results."""
+        import respx
+
+        # Mock job status
+        respx.get("http://test-broker:8080/jobs/job-123").mock(
+            return_value=httpx.Response(200, json={
+                "job_id": "job-123",
+                "status": "successful",
+                "original_name": "test.wav",
+                "duration_seconds": 60.0,
+                "created_at": "2026-03-05T10:00:00Z",
+                "completed_at": "2026-03-05T10:01:00Z",
+                "processing_time_seconds": 60.0,
+                "result": {"language_detected": "en", "word_count": 100},
+            })
+        )
+
+        # Mock result download
+        respx.get(
+            "http://test-broker:8080/files/job-123/result",
+            params={"format": "json"},
+        ).mock(return_value=httpx.Response(200, text='{"text": "Hello"}'))
+
+        respx.get(
+            "http://test-broker:8080/files/job-123/result",
+            params={"format": "txt"},
+        ).mock(return_value=httpx.Response(200, text="Hello"))
+
+        async with BrokerClient() as client:
+            result = await client.download_result("job-123", output_formats=["json", "txt"])
+
+        assert result.job_id == "job-123"
+        assert result.language == "en"
+        assert "json" in result.files
+        assert "txt" in result.files
+
+    @pytest.mark.asyncio
+    async def test_download_job_not_successful(
+        self, mock_settings: None, respx_mock: pytest.fixture
+    ) -> None:
+        """Test download when job not successful."""
+        import respx
+
+        respx.get("http://test-broker:8080/jobs/job-123").mock(
+            return_value=httpx.Response(200, json={
+                "job_id": "job-123",
+                "status": "failed",
+                "original_name": "test.wav",
+            })
+        )
+
+        async with BrokerClient() as client:
+            with pytest.raises(BrokerError, match="Job not successful"):
+                await client.download_result("job-123")
+
+
+class TestBrokerClientProgress:
+    """Test BrokerClient get_progress method."""
+
+    @pytest.mark.asyncio
+    async def test_get_progress_success(
+        self, mock_settings: None, respx_mock: pytest.fixture
+    ) -> None:
+        """Test getting job progress."""
+        import respx
+
+        respx.get("http://test-broker:8080/jobs/job-123/progress").mock(
+            return_value=httpx.Response(200, json={
+                "stage": "transcribing",
+                "percent": 45,
+                "message": "Processing...",
+            })
+        )
+
+        async with BrokerClient() as client:
+            result = await client.get_progress("job-123")
+
+        assert result["stage"] == "transcribing"
+        assert result["percent"] == 45
+
+    @pytest.mark.asyncio
+    async def test_get_progress_error(
+        self, mock_settings: None, respx_mock: pytest.fixture
+    ) -> None:
+        """Test progress when broker returns error."""
+        import respx
+
+        respx.get("http://test-broker:8080/jobs/job-123/progress").mock(
+            return_value=httpx.Response(500, json={"error": "Internal error"})
+        )
+
+        async with BrokerClient() as client:
+            with pytest.raises(BrokerError):
+                await client.get_progress("job-123")

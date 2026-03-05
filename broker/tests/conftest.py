@@ -2,18 +2,67 @@
 
 import tempfile
 from collections.abc import AsyncGenerator, Generator
+from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import AsyncIterator
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.testclient import TestClient
 
+from broker import __version__
 from broker.config import Settings, configure
-from broker.main import create_app
+from broker.routes import (
+    files_router,
+    health_router,
+    jobs_router,
+    progress_router,
+    upload_router,
+)
 from broker.services.file_processor import FileProcessor
 from broker.services.job_service import JobService
 from broker.services.storage import StorageService
+
+
+def create_test_app() -> FastAPI:
+    """Create a test app without database connection.
+
+    This creates the app without the production lifespan that
+    initializes the database pool.
+    """
+
+    @asynccontextmanager
+    async def test_lifespan(app: FastAPI) -> AsyncIterator[None]:
+        """No-op lifespan for tests."""
+        yield
+
+    app = FastAPI(
+        title="Echo Broker (Test)",
+        description="Test instance",
+        version=__version__,
+        lifespan=test_lifespan,
+    )
+
+    # CORS middleware
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    # Register routers
+    app.include_router(upload_router)
+    app.include_router(jobs_router)
+    app.include_router(files_router)
+    app.include_router(progress_router)
+    app.include_router(health_router)
+
+    return app
 
 
 @pytest.fixture
@@ -26,9 +75,13 @@ def temp_storage_dir() -> Generator[Path, None, None]:
 @pytest.fixture
 def test_settings(temp_storage_dir: Path) -> Settings:
     """Create test settings with temp storage."""
+    # Set env var to avoid Pydantic type issues
+    import os
+
+    os.environ["ECHO_DATABASE_URL"] = "postgresql://echo:echo@localhost:5432/echo_test"
+
     settings = Settings(
         storage_dir=temp_storage_dir,
-        database_url="postgresql://echo:echo@localhost:5432/echo_test",
         log_format="console",
         log_level="DEBUG",
     )
@@ -94,7 +147,7 @@ def client(test_settings: Settings) -> Generator[TestClient, None, None]:
     Note: This doesn't initialize the database pool.
     Use mock services for unit tests.
     """
-    app = create_app()
+    app = create_test_app()
     with TestClient(app, raise_server_exceptions=False) as client:
         yield client
 

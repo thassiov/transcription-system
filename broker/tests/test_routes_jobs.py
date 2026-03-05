@@ -1,13 +1,11 @@
 """Tests for job management endpoints."""
 
 from datetime import datetime, timezone
-from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 
-from broker.main import create_app
 from broker.models import (
     JobBatchStatus,
     JobDetail,
@@ -17,7 +15,8 @@ from broker.models import (
     JobSummary,
     UploadOptions,
 )
-from broker.services.job_service import JobNotFoundError
+from broker.services.job_service import JobNotFoundError, get_job_service
+from broker.tests.conftest import create_test_app
 
 
 class TestListJobs:
@@ -26,7 +25,7 @@ class TestListJobs:
     @pytest.fixture
     def client_with_jobs(self, test_settings, mock_job_service):
         """Create test client with mocked job service."""
-        app = create_app()
+        app = create_test_app()
 
         # Create sample jobs
         now = datetime.now(timezone.utc)
@@ -50,10 +49,14 @@ class TestListJobs:
         ]
         mock_job_service.list_jobs.return_value = (jobs, 2)
 
-        with patch("broker.routes.jobs.get_job_service") as mock_get:
-            mock_get.return_value = mock_job_service
-            with TestClient(app, raise_server_exceptions=False) as client:
-                yield client, mock_job_service
+        # Override dependency
+        app.dependency_overrides[get_job_service] = lambda: mock_job_service
+
+        with TestClient(app, raise_server_exceptions=False) as client:
+            yield client, mock_job_service
+
+        # Clean up
+        app.dependency_overrides.clear()
 
     def test_list_jobs_default(self, client_with_jobs):
         """Test listing jobs with default parameters."""
@@ -101,7 +104,7 @@ class TestGetJob:
     @pytest.fixture
     def client_with_job(self, test_settings, mock_job_service):
         """Create test client with mocked job service."""
-        app = create_app()
+        app = create_test_app()
 
         now = datetime.now(timezone.utc)
         job_id = uuid4()
@@ -120,10 +123,14 @@ class TestGetJob:
         )
         mock_job_service.get_job.return_value = job
 
-        with patch("broker.routes.jobs.get_job_service") as mock_get:
-            mock_get.return_value = mock_job_service
-            with TestClient(app, raise_server_exceptions=False) as client:
-                yield client, mock_job_service, job_id
+        # Override dependency
+        app.dependency_overrides[get_job_service] = lambda: mock_job_service
+
+        with TestClient(app, raise_server_exceptions=False) as client:
+            yield client, mock_job_service, job_id
+
+        # Clean up
+        app.dependency_overrides.clear()
 
     def test_get_job_success(self, client_with_job):
         """Test getting a job that exists."""
@@ -154,7 +161,7 @@ class TestBatchStatus:
     @pytest.fixture
     def client_with_batch(self, test_settings, mock_job_service):
         """Create test client with mocked job service."""
-        app = create_app()
+        app = create_test_app()
 
         job_ids = [uuid4() for _ in range(3)]
         batch_result = {
@@ -173,10 +180,14 @@ class TestBatchStatus:
         }
         mock_job_service.get_batch_status.return_value = batch_result
 
-        with patch("broker.routes.jobs.get_job_service") as mock_get:
-            mock_get.return_value = mock_job_service
-            with TestClient(app, raise_server_exceptions=False) as client:
-                yield client, mock_job_service, job_ids
+        # Override dependency
+        app.dependency_overrides[get_job_service] = lambda: mock_job_service
+
+        with TestClient(app, raise_server_exceptions=False) as client:
+            yield client, mock_job_service, job_ids
+
+        # Clean up
+        app.dependency_overrides.clear()
 
     def test_batch_status(self, client_with_batch):
         """Test batch status check."""
@@ -198,13 +209,17 @@ class TestCancelJob:
     @pytest.fixture
     def client_with_cancel(self, test_settings, mock_job_service):
         """Create test client with mocked job service."""
-        app = create_app()
+        app = create_test_app()
         mock_job_service.cancel_job.return_value = JobStatus.CANCELED
 
-        with patch("broker.routes.jobs.get_job_service") as mock_get:
-            mock_get.return_value = mock_job_service
-            with TestClient(app, raise_server_exceptions=False) as client:
-                yield client, mock_job_service
+        # Override dependency
+        app.dependency_overrides[get_job_service] = lambda: mock_job_service
+
+        with TestClient(app, raise_server_exceptions=False) as client:
+            yield client, mock_job_service
+
+        # Clean up
+        app.dependency_overrides.clear()
 
     def test_cancel_job_success(self, client_with_cancel):
         """Test cancelling a queued job."""
@@ -243,7 +258,7 @@ class TestGetProgress:
     @pytest.fixture
     def client_with_progress(self, test_settings, mock_job_service):
         """Create test client with mocked job service."""
-        app = create_app()
+        app = create_test_app()
 
         job_id = uuid4()
         progress = JobProgress(
@@ -255,10 +270,14 @@ class TestGetProgress:
         )
         mock_job_service.get_progress.return_value = progress
 
-        with patch("broker.routes.jobs.get_job_service") as mock_get:
-            mock_get.return_value = mock_job_service
-            with TestClient(app, raise_server_exceptions=False) as client:
-                yield client, mock_job_service, job_id
+        # Override dependency
+        app.dependency_overrides[get_job_service] = lambda: mock_job_service
+
+        with TestClient(app, raise_server_exceptions=False) as client:
+            yield client, mock_job_service, job_id
+
+        # Clean up
+        app.dependency_overrides.clear()
 
     def test_get_progress_success(self, client_with_progress):
         """Test getting job progress."""

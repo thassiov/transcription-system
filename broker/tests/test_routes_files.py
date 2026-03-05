@@ -1,13 +1,15 @@
 """Tests for file serving endpoints."""
 
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 
-from broker.main import create_app
+from broker.services.job_service import get_job_service
+from broker.services.storage import get_storage_service
+from broker.tests.conftest import create_test_app
 
 
 class TestGetSource:
@@ -16,7 +18,7 @@ class TestGetSource:
     @pytest.fixture
     def client_with_source(self, test_settings, temp_storage_dir):
         """Create test client with mocked storage."""
-        app = create_app()
+        app = create_test_app()
 
         file_id = uuid4()
         source_path = temp_storage_dir / str(file_id) / "source.wav"
@@ -26,13 +28,19 @@ class TestGetSource:
         wav_content = b"RIFF" + b"\x00" * 40
         source_path.write_bytes(wav_content)
 
-        with patch("broker.routes.files.get_storage_service") as mock_get:
-            mock_storage = mock_get.return_value
-            mock_storage.get_source_path.return_value = source_path
-            mock_storage.file_exists.return_value = True
+        # Create mock storage service
+        mock_storage = MagicMock()
+        mock_storage.get_source_path.return_value = source_path
+        mock_storage.file_exists.return_value = True
 
-            with TestClient(app, raise_server_exceptions=False) as client:
-                yield client, file_id, source_path
+        # Override dependency
+        app.dependency_overrides[get_storage_service] = lambda: mock_storage
+
+        with TestClient(app, raise_server_exceptions=False) as client:
+            yield client, file_id, source_path
+
+        # Clean up override
+        app.dependency_overrides.clear()
 
     def test_get_source_success(self, client_with_source):
         """Test downloading source audio."""
@@ -60,15 +68,17 @@ class TestUploadResult:
     @pytest.fixture
     def client_for_upload(self, test_settings, mock_storage_service, mock_job_service):
         """Create test client with mocked services."""
-        app = create_app()
+        app = create_test_app()
 
-        with patch("broker.routes.files.get_storage_service") as mock_storage_get:
-            with patch("broker.routes.files.get_job_service") as mock_job_get:
-                mock_storage_get.return_value = mock_storage_service
-                mock_job_get.return_value = mock_job_service
+        # Override dependencies
+        app.dependency_overrides[get_storage_service] = lambda: mock_storage_service
+        app.dependency_overrides[get_job_service] = lambda: mock_job_service
 
-                with TestClient(app, raise_server_exceptions=False) as client:
-                    yield client, mock_storage_service, mock_job_service
+        with TestClient(app, raise_server_exceptions=False) as client:
+            yield client, mock_storage_service, mock_job_service
+
+        # Clean up
+        app.dependency_overrides.clear()
 
     def test_upload_result_success(self, client_for_upload):
         """Test uploading transcription result."""
@@ -137,15 +147,19 @@ class TestGetResult:
     @pytest.fixture
     def client_with_result(self, test_settings, mock_storage_service):
         """Create test client with mocked storage."""
-        app = create_app()
+        app = create_test_app()
 
         mock_storage_service.output_exists.return_value = True
         mock_storage_service.read_output.return_value = '{"text": "Hello world"}'
 
-        with patch("broker.routes.files.get_storage_service") as mock_get:
-            mock_get.return_value = mock_storage_service
-            with TestClient(app, raise_server_exceptions=False) as client:
-                yield client, mock_storage_service
+        # Override dependency
+        app.dependency_overrides[get_storage_service] = lambda: mock_storage_service
+
+        with TestClient(app, raise_server_exceptions=False) as client:
+            yield client, mock_storage_service
+
+        # Clean up
+        app.dependency_overrides.clear()
 
     def test_get_result_json(self, client_with_result):
         """Test downloading JSON result."""
