@@ -1,0 +1,49 @@
+# Echo Worker for gaming-pc
+#
+# Deploys the Echo worker, connecting to the existing Speaches service.
+# The worker pulls jobs from PostgreSQL (PGQueuer) and sends audio to Speaches.
+#
+# Prerequisites:
+#   - Speaches already running in the worker_default network (~/echo/worker stack)
+#   - Echo broker deployed to echo.grid.local
+#   - PostgreSQL with echo database on postgres.grid.local
+#
+# Usage:
+#   cd ~/echo-worker
+#   docker-compose up -d
+#
+# Environment:
+#   ECHO_DB_PASSWORD - Echo database password (from 1Password)
+
+version: '3.8'
+
+services:
+  echo-worker:
+    image: docker-registry.grid.local:5000/echo/worker:latest
+    container_name: echo-worker
+    # Use grid.local DNS server for name resolution
+    dns:
+      - 10.0.0.1
+    # Expose metrics port for Prometheus scraping
+    ports:
+      - "9091:9090"
+    environment:
+      # Use IPs instead of hostnames for external services (DNS not reliable in Docker)
+      - ECHO_WORKER_DATABASE_URL=postgresql://echo:${ECHO_DB_PASSWORD}@10.0.0.100:5432/echo
+      - ECHO_WORKER_BROKER_URL=http://10.0.0.66:8080
+      # Speaches is in the same Docker network, use container name
+      - ECHO_WORKER_SPEACHES_URL=http://speaches:8000
+    networks:
+      - worker_default
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9090/metrics"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+networks:
+  # Use the existing network from the transcription worker stack
+  worker_default:
+    external: true

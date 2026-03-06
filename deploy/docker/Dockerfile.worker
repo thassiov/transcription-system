@@ -1,0 +1,48 @@
+# Echo Worker - Production Dockerfile
+# PGQueuer-based transcription job processor
+#
+# Build:
+#   docker build -f deploy/docker/Dockerfile.worker -t echo-worker .
+#
+# Run:
+#   docker run -e ECHO_WORKER_DATABASE_URL=... -e ECHO_WORKER_BROKER_URL=... -e ECHO_WORKER_SPEACHES_URL=... echo-worker
+
+FROM python:3.11-slim
+
+LABEL org.opencontainers.image.title="Echo Worker"
+LABEL org.opencontainers.image.description="PGQueuer-based transcription job processor"
+LABEL org.opencontainers.image.source="https://github.com/thassiov/echo"
+
+WORKDIR /app
+
+# Install system dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy application code
+COPY worker/ worker/
+COPY shared/ shared/
+COPY pyproject.toml README.md ./
+
+# Install Python dependencies
+RUN pip install --no-cache-dir -e ".[worker]"
+
+# Create temp directory for audio processing
+RUN mkdir -p /tmp/echo
+
+# Non-root user for security
+RUN useradd -r -s /sbin/nologin echo && \
+    chown -R echo:echo /app /tmp/echo
+
+USER echo
+
+# Environment defaults (override at runtime)
+ENV PYTHONUNBUFFERED=1
+ENV PYTHONDONTWRITEBYTECODE=1
+
+# Metrics port
+EXPOSE 9090
+
+# Run worker
+CMD ["echo-worker"]
