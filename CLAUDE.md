@@ -6,9 +6,9 @@ A self-hosted transcription system with speaker diarization using PGQueuer for j
 
 | Component | Location | DNS | Purpose |
 |-----------|----------|-----|---------|
-| **Broker** | LXC on pve-personal | broker.echo.grid.local | API, web UI, job queue |
-| **Worker** | gaming-pc (WSL) | worker.echo.grid.local | GPU transcription |
-| **Client** | Any machine (Docker) | N/A | Batch processing |
+| **Broker** | LXC 119 on pve-personal | echo.grid.local | FastAPI + PGQueuer job queue |
+| **Worker** | gaming-pc (Docker/WSL) | - | GPU transcription via Speaches |
+| **Client** | Any machine | N/A | Batch processing CLI |
 
 ## Documentation
 
@@ -16,41 +16,36 @@ All design documents are in `docs/`:
 
 | Document | Purpose |
 |----------|---------|
-| `PROJECT-PLAN.md` | Master plan, architecture, phases |
-| `entrypoints.md` | How files enter the system |
+| `architecture.md` | System architecture diagram |
+| `PROJECT-PLAN.md` | Master plan, phases |
 | `broker-api.md` | REST API specification |
 | `worker-implementation.md` | Worker with PGQueuer |
 | `progress-reporting.md` | Real-time progress via NOTIFY |
 | `remote-client.md` | Docker client for local files |
-| `schema.sql` | Database schema |
 
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                              grid.local                                      │
-│                                                                              │
-│  ┌─────────────────────────────────────────────────────────────────────┐    │
-│  │  Broker (broker.echo.grid.local)                                     │    │
-│  │                                                                      │    │
-│  │  REST API ──► File Processor ──► PGQueuer ──► PostgreSQL            │    │
-│  │  Web UI                                                              │    │
-│  │  Directory Watch                                                     │    │
-│  │  Progress Listener (NOTIFY)                                          │    │
-│  │                                                                      │    │
-│  └──────────────────────────────────┬───────────────────────────────────┘    │
-│                                     │                                        │
-│                                     │ LISTEN/NOTIFY + HTTP                   │
-│                                     ▼                                        │
-│  ┌─────────────────────────────────────────────────────────────────────┐    │
-│  │  Worker (gaming-pc)                                                  │    │
-│  │                                                                      │    │
-│  │  PGQueuer Worker ──► Download ──► Speaches ──► Upload Results       │    │
-│  │  pg_notify() for progress                                           │    │
-│  │                                                                      │    │
-│  └─────────────────────────────────────────────────────────────────────┘    │
-│                                                                              │
-└──────────────────────────────────────────────────────────────────────────────┘
+                    +------------------+
+                    |   PostgreSQL     |
+                    | postgres.grid.local |
+                    |   (10.0.0.100)   |
+                    +--------+---------+
+                             |
+              +--------------+--------------+
+              |                             |
+    +---------v---------+         +---------v---------+
+    |   Echo Broker     |         |   Echo Worker     |
+    | echo.grid.local   |         |   gaming-pc       |
+    |   (10.0.0.66)     |         |   (10.0.0.158)    |
+    |   LXC 119         |         |   Docker/WSL      |
+    +-------------------+         +---------+---------+
+                                            |
+                                  +---------v---------+
+                                  |    Speaches       |
+                                  |  (Whisper Server) |
+                                  |   localhost:8000  |
+                                  +-------------------+
 ```
 
 ## Directory Structure
@@ -58,44 +53,38 @@ All design documents are in `docs/`:
 ```
 echo/
 ├── CLAUDE.md                    # This file
-├── README.md                    # User setup instructions
+├── README.md                    # User setup instructions (needs update)
 │
-├── broker/                      # Broker service (NEW - to be created)
-│   ├── main.py
-│   ├── routes/
-│   ├── services/
-│   └── Dockerfile
+├── broker/                      # Broker service (FastAPI)
+│   ├── main.py                 # Entry point
+│   ├── routes/                 # API endpoints
+│   ├── services/               # Business logic
+│   └── tests/                  # Unit tests
 │
-├── worker/                      # Worker service
-│   ├── server.py               # Current Flask server (to be adapted)
-│   ├── docker-compose.yml
-│   └── Dockerfile
+├── worker/                      # Worker service (PGQueuer consumer)
+│   ├── main.py                 # Entry point
+│   ├── transcribe.py           # Transcription pipeline
+│   └── tests/                  # Unit tests
 │
-├── client/                      # Remote client (NEW - to be created)
-│   ├── main.py
-│   └── Dockerfile
+├── client/                      # Remote CLI client
+│   ├── main.py                 # Entry point
+│   └── tests/                  # Unit tests
+│
+├── shared/                      # Shared code (models, utilities)
+│
+├── deploy/                      # Deployment docs and configs
 │
 ├── docs/                        # Documentation
-│   ├── PROJECT-PLAN.md
-│   ├── entrypoints.md
-│   ├── broker-api.md
-│   └── ...
+│   ├── architecture.md         # Current architecture
+│   └── legacy/                 # Old v1 docs (reference only)
 │
-├── orchestrator/                # LEGACY - being replaced by broker
-├── whisper-server/              # LEGACY - replaced by worker + speaches
-└── shared/                      # LEGACY - replaced by PGQueuer
+├── tests/                       # Additional tests
+│   ├── e2e/                    # E2E test infrastructure
+│   └── test_worker.py          # Worker merge algorithm tests
+│
+└── grafana/                     # Dashboards
+    └── echo-dashboard.json
 ```
-
-## Key Changes from v1
-
-| v1 (Old) | v2 (New) |
-|----------|----------|
-| HTTP push (orchestrator → worker) | Pull model (worker pulls from queue) |
-| SQLAlchemy + custom jobs | PGQueuer |
-| Celery (optional) | PGQueuer only |
-| In-memory fallback | PostgreSQL required |
-| orchestrator name | broker name |
-| Flask API on worker | PGQueuer entrypoint |
 
 ## Database
 
@@ -114,36 +103,58 @@ GRANT ALL PRIVILEGES ON DATABASE echo TO echo;
 pgq install --dsn postgresql://echo:pass@postgres.grid.local/echo
 
 # Apply Echo schema
-psql -h postgres.grid.local -U echo -d echo -f docs/schema.sql
+psql -h postgres.grid.local -U echo -d echo -f shared/schema.sql
 ```
 
 ## Running
 
-### Broker (LXC)
+### Broker (LXC 119)
 ```bash
-cd broker
-uvicorn main:app --host 0.0.0.0 --port 8080
+# Via systemd (production)
+sudo systemctl status echo-broker
+
+# Manual
+cd /opt/echo && source venv/bin/activate
+echo-broker
 ```
 
-### Worker (gaming-pc)
+### Worker (gaming-pc Docker)
 ```bash
-cd worker
-docker compose up -d
-pgq run worker.main:main --max-concurrent-tasks 1
+# Check status
+docker ps | grep echo
+
+# Logs
+docker logs -f echo-worker
 ```
 
-### Remote Client (your laptop)
+### Remote Client
 ```bash
 docker run -v ~/Desktop:/data -v ~/.local/share/echo:/registry \
-  -e BROKER_URL=http://broker.echo.grid.local \
+  -e BROKER_URL=http://echo.grid.local:8080 \
   echo-client --sync
 ```
 
-## Notes for Claude Code
+## Testing
 
-1. **Worker code exists and is robust** - Reuse transcription logic from `worker/server.py`
-2. **Progress reporting works** - Just need to change callback to `pg_notify()`
-3. **Broker is NEW** - Create from scratch using FastAPI
-4. **Client is NEW** - Create from scratch
-5. **Use PGQueuer** - Not Celery, not custom job queue
-6. **DNS naming** - echo.grid.local, broker.echo.grid.local, worker.echo.grid.local
+```bash
+# Unit tests
+make test
+
+# E2E tests (requires docker compose)
+make test-e2e
+```
+
+## Deployment
+
+Managed via Ansible in `/storage/dev/personal/grid.local/ansible/`:
+
+```bash
+# Full deployment
+ansible-playbook playbooks/echo.yml
+
+# Broker only
+ansible-playbook playbooks/echo-broker.yml
+
+# Worker only  
+ansible-playbook playbooks/echo-worker.yml
+```

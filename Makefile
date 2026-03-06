@@ -1,4 +1,4 @@
-.PHONY: lint format typecheck test test-integration clean help
+.PHONY: lint format typecheck test test-e2e clean help
 
 PYTHON := python3
 RUFF   := ruff
@@ -13,26 +13,26 @@ help:
 	@echo "  format-check  Check formatting without modifying files"
 	@echo "  typecheck     Run mypy type checker"
 	@echo "  test          Run unit tests"
-	@echo "  test-integration  Run integration tests (requires running whisper server)"
+	@echo "  test-e2e      Run E2E tests (requires docker compose)"
 	@echo "  clean         Remove __pycache__ and .mypy_cache"
 
 lint:
-	$(RUFF) check whisper-server/ orchestrator/ tests/
+	$(RUFF) check broker/ worker/ client/ tests/
 
 format:
-	$(BLACK) whisper-server/ orchestrator/ tests/
+	$(BLACK) broker/ worker/ client/ tests/
 
 format-check:
-	$(BLACK) --check whisper-server/ orchestrator/ tests/
+	$(BLACK) --check broker/ worker/ client/ tests/
 
 typecheck:
-	$(MYPY) whisper-server/server.py whisper-server/transcribe.py orchestrator/
+	$(MYPY) broker/ worker/ client/
 
 test:
-	$(PYTEST) tests/ -k "not integration"
+	$(PYTEST) broker/tests/ worker/tests/ client/tests/ tests/test_worker.py -v
 
-test-integration:
-	$(PYTEST) tests/ -k "integration" -v
+test-e2e:
+	$(PYTEST) tests/e2e/ -v
 
 clean:
 	find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true

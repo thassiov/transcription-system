@@ -147,9 +147,7 @@ ignore = [
     "PLR2004",  # magic values
     "ANN",      # type annotations
 ]
-# Legacy code - less strict until migrated
-"orchestrator/*" = ["ANN", "ARG", "PLR", "S", "PTH"]
-"whisper-server/*" = ["ANN", "ARG", "PLR", "S", "PTH"]
+# Shared code - slightly relaxed
 "shared/*" = ["ANN", "ARG", "PLR"]
 
 [tool.ruff.lint.isort]
@@ -183,9 +181,9 @@ plugins = ["pydantic.mypy"]
 module = ["broker.*", "worker.*", "client.*"]
 strict = true
 
-# Legacy code - relaxed until migrated
+# Shared code - slightly relaxed
 [[tool.mypy.overrides]]
-module = ["orchestrator.*", "whisper-server.*", "shared.*"]
+module = ["shared.*"]
 strict = false
 ignore_missing_imports = true
 disallow_untyped_defs = false
