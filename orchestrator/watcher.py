@@ -594,7 +594,7 @@ class TranscriptionOrchestrator:
 def main() -> None:
     config_path = os.environ.get(
         "ORCHESTRATOR_CONFIG",
-        "/etc/transcription-orchestrator/config.yaml",
+        "/etc/echo/config.yaml",
     )
     if len(sys.argv) > 1:
         config_path = sys.argv[1]

@@ -6,7 +6,7 @@ services:
     build:
       context: ./orchestrator
       dockerfile: Dockerfile
-    container_name: transcription-orchestrator
+    container_name: echo-broker
     restart: unless-stopped
     ports:
       - "8080:8080"  # Dashboard

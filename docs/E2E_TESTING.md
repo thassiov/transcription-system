@@ -21,7 +21,7 @@ The E2E test infrastructure is complete and all tests pass (32 passed, 1 skipped
 ## Project Structure
 
 ```
-transcription-system/
+echo/
 ├── orchestrator/           # File watcher + job manager
 │   ├── watcher.py         # Main orchestrator (poll loop, file processing)
 │   ├── dashboard.py       # Flask web UI + metrics

@@ -4,7 +4,7 @@
 #   Test drops file -> Orchestrator -> Worker -> Mock Services -> Output
 #
 # Usage:
-#   cd transcription-system
+#   cd echo
 #   docker compose -f tests/docker-compose.test.yml up -d --build
 #   pytest tests/test_e2e.py -v
 #   docker compose -f tests/docker-compose.test.yml down -v

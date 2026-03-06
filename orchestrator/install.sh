@@ -18,9 +18,9 @@ if [ "$EUID" -ne 0 ]; then
 fi
 
 # Variables
-INSTALL_DIR="/opt/transcription-orchestrator"
-CONFIG_DIR="/etc/transcription-orchestrator"
-LOG_DIR="/var/log/transcription-orchestrator"
+INSTALL_DIR="/opt/echo-broker"
+CONFIG_DIR="/etc/echo"
+LOG_DIR="/var/log/echo"
 SERVICE_USER="transcription"
 
 echo "[1/7] Installing system dependencies..."

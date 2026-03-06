@@ -186,7 +186,7 @@ scrape_configs:
           job: transcription
           component: orchestrator
           host: orchestrator
-          __path__: /var/log/transcription-orchestrator/*.log
+          __path__: /var/log/echo/*.log
 ```
 
 ---
@@ -415,7 +415,7 @@ loki.source.file "transcription_logs" {
 |-----------|--------------|------------|------------|
 | Flower | 5555 | stdout (JSON) | `flower` |
 | Worker | 9000 | `/var/log/transcription-worker/` | `transcription-worker` |
-| Orchestrator | 8080 | `/var/log/transcription-orchestrator/` | `transcription-orchestrator` |
+| Orchestrator | 8080 | `/var/log/echo/` | `transcription-orchestrator` |
 
 **What Celery/Flower gives us for free:**
 - Task lifecycle events (sent, started, succeeded, failed, retried)

@@ -11,7 +11,7 @@
     - targets:
       - gaming-pc.grid.local:9000
 
-- job_name: transcription-orchestrator
+- job_name: echo-broker
   static_configs:
     - targets:
       - 10.0.0.36:8080

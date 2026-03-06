@@ -18,7 +18,7 @@ scrape_configs:
         regex: '/(.*)'
         target_label: container
       - source_labels: ['__meta_docker_container_name']
-        regex: '/transcription-orchestrator'
+        regex: '/echo-broker'
         action: keep
     pipeline_stages:
       - json:
@@ -28,5 +28,5 @@ scrape_configs:
       - labels:
           level:
       - static_labels:
-          job: transcription-orchestrator
+          job: echo-broker
           host: transcription-lxc

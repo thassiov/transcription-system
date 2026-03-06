@@ -53,8 +53,9 @@ dev = [
 ]
 
 worker = [
-    # Worker-specific deps (Flask for legacy, will be removed)
-    "flask>=3.0.0",
+    # Worker-specific deps
+    "aiohttp>=3.9.0",     # For metrics server
+    "flask>=3.0.0",       # Flask for legacy, will be removed
     "flask-cors>=4.0.0",
     "requests>=2.31.0",
 ]

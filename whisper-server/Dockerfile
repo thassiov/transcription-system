@@ -3,7 +3,7 @@
 
 FROM nvidia/cuda:11.8.0-runtime-ubuntu22.04
 
-LABEL maintainer="transcription-system"
+LABEL maintainer="echo"
 LABEL description="WhisperX transcription server with GPU support"
 
 # Prevent interactive prompts

@@ -3,7 +3,7 @@
 
 FROM python:3.11-slim
 
-LABEL maintainer="transcription-system"
+LABEL maintainer="echo"
 LABEL description="Transcription Orchestrator for integration testing"
 
 WORKDIR /app

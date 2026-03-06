@@ -1,6 +1,6 @@
 FROM python:3.11-slim
 
-LABEL maintainer="transcription-system"
+LABEL maintainer="echo"
 LABEL description="Transcription Orchestrator - watches directories and sends files to whisper-server"
 
 WORKDIR /app
