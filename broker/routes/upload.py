@@ -101,9 +101,8 @@ async def upload_file(
             detail=f"Storage full. Used: {used_gb:.1f}/{total_gb:.1f} GB",
         )
 
-    # Generate IDs
+    # Generate file ID (UUID for storage)
     file_id = uuid4()
-    job_id = file_id  # Use same ID for simplicity
 
     try:
         # Process file (extract audio, get metadata)
@@ -113,9 +112,8 @@ async def upload_file(
             original_name=file.filename,
         )
 
-        # Create job
-        await job_service.create_job(
-            job_id=job_id,
+        # Create job - returns the PGQueuer integer job ID
+        job_id = await job_service.create_job(
             file_id=file_id,
             original_name=file.filename,
             duration_seconds=processed.audio_info.duration_seconds,
@@ -125,12 +123,13 @@ async def upload_file(
 
         log.info(
             "Upload successful",
-            job_id=str(job_id),
+            job_id=job_id,
             duration_seconds=processed.audio_info.duration_seconds,
         )
 
         return UploadResponse(
             job_id=job_id,
+            file_id=file_id,
             original_name=file.filename,
             duration_seconds=processed.audio_info.duration_seconds,
             file_size_bytes=file_size,

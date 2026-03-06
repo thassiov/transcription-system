@@ -211,8 +211,9 @@ warn_required_dynamic_aliases = true
 [tool.pytest.ini_options]
 testpaths = ["broker/tests", "worker/tests", "client/tests"]
 # Note: root "tests/" contains legacy tests from old architecture - excluded
+# E2E tests in tests/e2e/ are run separately with docker-compose
 asyncio_mode = "auto"
-addopts = "-v --tb=short --strict-markers -x"
+addopts = "-v --tb=short --strict-markers -x --ignore=tests/e2e"
 timeout = 30
 timeout_method = "thread"
 markers = [

@@ -75,7 +75,8 @@ class UploadOptions(BaseModel):
 class UploadResponse(BaseModel):
     """Response from file upload."""
 
-    job_id: UUID
+    job_id: int
+    file_id: UUID  # For file downloads/uploads
     status: JobStatus = JobStatus.QUEUED
     original_name: str
     duration_seconds: float | None = None
@@ -91,7 +92,7 @@ class UploadResponse(BaseModel):
 class JobSummary(BaseModel):
     """Brief job information for list views."""
 
-    job_id: UUID
+    job_id: int
     status: JobStatus
     original_name: str
     duration_seconds: float | None = None
@@ -103,7 +104,7 @@ class JobSummary(BaseModel):
 class JobDetail(BaseModel):
     """Full job information."""
 
-    job_id: UUID
+    job_id: int
     status: JobStatus
     original_name: str
     duration_seconds: float | None = None
@@ -129,7 +130,7 @@ class JobListResponse(BaseModel):
 class JobBatchRequest(BaseModel):
     """Request for batch job status check."""
 
-    job_ids: list[UUID] = Field(..., min_length=1, max_length=100)
+    job_ids: list[int] = Field(..., min_length=1, max_length=100)
 
 
 class JobBatchStatus(BaseModel):
@@ -150,7 +151,7 @@ class JobBatchResponse(BaseModel):
 class JobCancelResponse(BaseModel):
     """Response for job cancellation."""
 
-    job_id: UUID
+    job_id: int
     status: JobStatus
     message: str
 
@@ -163,7 +164,7 @@ class JobCancelResponse(BaseModel):
 class JobProgress(BaseModel):
     """Current job progress."""
 
-    job_id: UUID
+    job_id: int
     stage: JobStage
     percent: int = Field(ge=0, le=100)
     message: str | None = None
@@ -189,7 +190,7 @@ class ResultUpload(BaseModel):
 class ResultUploadResponse(BaseModel):
     """Response for result upload."""
 
-    job_id: UUID
+    job_id: int
     status: str = "result_received"
     files_saved: list[str]
 
@@ -250,4 +251,4 @@ class ErrorResponse(BaseModel):
 
     error: str
     detail: str | None = None
-    job_id: UUID | None = None
+    job_id: int | None = None

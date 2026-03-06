@@ -1,7 +1,8 @@
 """Progress reporting via PostgreSQL NOTIFY."""
 
+from __future__ import annotations
+
 import json
-from typing import Any
 
 import asyncpg
 
@@ -20,7 +21,7 @@ class ProgressReporter:
     job_progress table + broadcasts to SSE clients.
     """
 
-    def __init__(self, conn: asyncpg.Connection[Any], job_id: str) -> None:
+    def __init__(self, conn: asyncpg.Connection, job_id: str) -> None:  # type: ignore[type-arg]
         self.conn = conn
         self.job_id = job_id
         self._last_percent = -1
@@ -50,9 +51,11 @@ class ProgressReporter:
             "message": message or "",
         })
 
+        # NOTIFY doesn't support parameterized queries, so we need to escape the payload
+        # We use PostgreSQL's quote_literal equivalent
+        escaped_payload = payload.replace("'", "''")
         await self.conn.execute(
-            f"NOTIFY {PROGRESS_CHANNEL}, $1",
-            payload,
+            f"NOTIFY {PROGRESS_CHANNEL}, '{escaped_payload}'"
         )
 
         logger.debug(

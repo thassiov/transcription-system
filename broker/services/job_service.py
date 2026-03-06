@@ -1,9 +1,13 @@
 """Job management service - database operations for jobs."""
 
+from __future__ import annotations
+
 import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
+
+from pgqueuer import AsyncpgDriver, Queries
 
 from broker.database import fetch_all, fetch_one, fetch_val, get_transaction
 from broker.logging import get_logger
@@ -34,7 +38,6 @@ class JobService:
 
     async def create_job(
         self,
-        job_id: UUID,
         file_id: UUID,
         original_name: str,
         duration_seconds: float | None,
@@ -42,17 +45,16 @@ class JobService:
         options: UploadOptions,
         source_path: str | None = None,
         source_client_id: str | None = None,
-    ) -> UUID:
+    ) -> int:
         """Create a new job.
 
         Creates records in:
         - files: File metadata
-        - job_metadata: Extended job info
-        - pgqueuer: Job queue (via PGQueuer)
+        - pgqueuer: Job queue (via PGQueuer enqueue)
+        - job_metadata: Extended job info (linked to PGQueuer job)
         - job_progress: Initial progress state
 
         Args:
-            job_id: Pre-generated job ID (same as file_id for simplicity)
             file_id: File ID in storage
             original_name: Original filename
             duration_seconds: Audio duration (if known)
@@ -62,12 +64,12 @@ class JobService:
             source_client_id: Client identifier (for remote client)
 
         Returns:
-            The job ID
+            The PGQueuer job ID (integer)
         """
-        log = logger.bind(job_id=str(job_id))
+        log = logger.bind(file_id=str(file_id))
 
         async with get_transaction() as conn:
-            # Insert file record
+            # Insert file record first
             await conn.execute(
                 """
                 INSERT INTO files (
@@ -83,14 +85,34 @@ class JobService:
                 duration_seconds,
             )
 
-            # Insert job metadata
+            # Enqueue job in PGQueuer using the Queries API
+            # This returns the auto-generated integer job ID
+            payload = {
+                "file_id": str(file_id),
+                "language": options.language,
+                "diarize": options.diarize,
+                "output_formats": [fmt.value for fmt in options.output_formats],
+            }
+
+            driver = AsyncpgDriver(conn)
+            queries = Queries(driver)
+            job_ids = await queries.enqueue(
+                entrypoint="transcribe",
+                payload=json.dumps(payload).encode(),
+                priority=options.priority,
+            )
+            pgq_job_id = job_ids[0]  # Get the integer job ID
+
+            log = log.bind(job_id=pgq_job_id)
+
+            # Insert job metadata with the PGQueuer job ID
             await conn.execute(
                 """
                 INSERT INTO job_metadata (
                     job_id, file_id, language, diarize, priority, output_formats
                 ) VALUES ($1, $2, $3, $4, $5, $6)
                 """,
-                job_id,
+                pgq_job_id,
                 file_id,
                 options.language,
                 options.diarize,
@@ -104,39 +126,16 @@ class JobService:
                 INSERT INTO job_progress (job_id, stage, percent, message)
                 VALUES ($1, $2, $3, $4)
                 """,
-                job_id,
+                pgq_job_id,
                 JobStage.QUEUED.value,
                 0,
                 "Waiting in queue",
             )
 
-            # Enqueue job in PGQueuer
-            # PGQueuer uses its own table structure
-            payload = {
-                "job_id": str(job_id),
-                "file_id": str(file_id),
-                "language": options.language,
-                "diarize": options.diarize,
-                "output_formats": [fmt.value for fmt in options.output_formats],
-            }
-
-            await conn.execute(
-                """
-                INSERT INTO pgqueuer (
-                    id, entrypoint, payload, priority, status
-                ) VALUES ($1, $2, $3, $4, $5)
-                """,
-                job_id,
-                "transcribe",
-                json.dumps(payload),
-                options.priority,
-                "queued",
-            )
-
         log.info("Job created", source=source.value)
-        return job_id
+        return pgq_job_id
 
-    async def get_job(self, job_id: UUID) -> JobDetail:
+    async def get_job(self, job_id: int) -> JobDetail:
         """Get full job details.
 
         Args:
@@ -148,12 +147,27 @@ class JobService:
         Raises:
             JobNotFoundError: If job not found
         """
+        # Query that checks both active queue and completed jobs
+        # PGQueuer removes jobs after completion, so we need to check the log
         row = await fetch_one(
             """
+            WITH job_status AS (
+                -- First try active queue
+                SELECT id AS job_id, status, created AS created_at
+                FROM pgqueuer
+                WHERE id = $1
+                UNION ALL
+                -- Then check log for completed/failed jobs (most recent status)
+                SELECT job_id, status, created AS created_at
+                FROM pgqueuer_log
+                WHERE job_id = $1
+                ORDER BY created_at DESC
+                LIMIT 1
+            )
             SELECT
-                pq.id AS job_id,
-                pq.status,
-                pq.created AS created_at,
+                js.job_id,
+                js.status,
+                js.created_at,
                 f.original_name,
                 f.audio_duration_seconds AS duration_seconds,
                 jm.language,
@@ -165,11 +179,11 @@ class JobService:
                 jm.processing_time_seconds,
                 jm.error_message,
                 jr.result_json
-            FROM pgqueuer pq
-            JOIN job_metadata jm ON pq.id = jm.job_id
+            FROM job_status js
+            JOIN job_metadata jm ON js.job_id = jm.job_id
             JOIN files f ON jm.file_id = f.id
-            LEFT JOIN job_results jr ON pq.id = jr.job_id
-            WHERE pq.id = $1
+            LEFT JOIN job_results jr ON js.job_id = jr.job_id
+            LIMIT 1
             """,
             job_id,
         )
@@ -189,6 +203,9 @@ class JobService:
         result = None
         if row["result_json"]:
             result_data = row["result_json"]
+            # Handle both dict (from JSONB) and string (from JSON)
+            if isinstance(result_data, str):
+                result_data = json.loads(result_data)
             result = {
                 "language_detected": result_data.get("language"),
                 "speakers": result_data.get("speakers", []),
@@ -285,7 +302,7 @@ class JobService:
 
         return jobs, total or 0
 
-    async def get_batch_status(self, job_ids: list[UUID]) -> dict[str, JobBatchStatus]:
+    async def get_batch_status(self, job_ids: list[int]) -> dict[str, JobBatchStatus]:
         """Get status of multiple jobs at once.
 
         Args:
@@ -321,7 +338,7 @@ class JobService:
 
         return result
 
-    async def cancel_job(self, job_id: UUID) -> JobStatus:
+    async def cancel_job(self, job_id: int) -> JobStatus:
         """Cancel a job.
 
         Only queued or picked jobs can be cancelled.
@@ -374,7 +391,7 @@ class JobService:
         log.info("Job cancelled", previous_status=current_status)
         return JobStatus.CANCELED
 
-    async def get_progress(self, job_id: UUID) -> JobProgress:
+    async def get_progress(self, job_id: int) -> JobProgress:
         """Get current job progress.
 
         Args:
@@ -408,7 +425,7 @@ class JobService:
 
     async def update_progress(
         self,
-        job_id: UUID,
+        job_id: int,
         stage: JobStage,
         percent: int,
         message: str | None = None,
@@ -441,7 +458,7 @@ class JobService:
             message,
         )
 
-    async def mark_started(self, job_id: UUID) -> None:
+    async def mark_started(self, job_id: int) -> None:
         """Mark a job as started.
 
         Args:
@@ -460,7 +477,7 @@ class JobService:
 
     async def mark_completed(
         self,
-        job_id: UUID,
+        job_id: int,
         result: dict[str, Any],
         processing_time: float,
     ) -> None:
@@ -535,7 +552,7 @@ class JobService:
             word_count=result.get("word_count", 0),
         )
 
-    async def mark_failed(self, job_id: UUID, error: str) -> None:
+    async def mark_failed(self, job_id: int, error: str) -> None:
         """Mark a job as failed.
 
         Args:
@@ -616,6 +633,21 @@ class JobService:
             older_than,
         )
         return result or 0
+
+    async def get_job_id_by_file_id(self, file_id: UUID) -> int | None:
+        """Get job ID (PGQueuer integer ID) for a file.
+
+        Args:
+            file_id: File UUID
+
+        Returns:
+            Job ID (integer) or None if not found
+        """
+        result = await fetch_val(
+            "SELECT job_id FROM job_metadata WHERE file_id = $1",
+            file_id,
+        )
+        return result
 
 
 # Global instance

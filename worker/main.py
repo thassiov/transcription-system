@@ -39,7 +39,8 @@ async def metrics_handler(request: web.Request) -> web.Response:
     metrics_output = generate_latest()
     return web.Response(
         body=metrics_output,
-        content_type="text/plain; version=0.0.4; charset=utf-8",
+        content_type="text/plain",
+        charset="utf-8",
     )
 
 
@@ -74,11 +75,12 @@ async def start_metrics_server(port: int = 9090) -> web.AppRunner:
     return runner
 
 
-async def create_worker(conn: asyncpg.Connection) -> PgQueuer:
+async def create_worker(conn: asyncpg.Connection, db_url: str) -> PgQueuer:
     """Create and configure the PGQueuer worker.
 
     Args:
-        conn: Database connection
+        conn: Database connection for PGQueuer
+        db_url: Database URL for creating additional connections
 
     Returns:
         Configured PgQueuer instance
@@ -130,7 +132,11 @@ async def create_worker(conn: asyncpg.Connection) -> PgQueuer:
         # Create clients
         broker = BrokerClient(settings.broker_url)
         speaches = SpeachesClient(settings.speaches_url, model=settings.whisper_model)
-        progress = ProgressReporter(conn, job_id)
+
+        # Create a separate connection for progress reporting
+        # This avoids conflicts with PGQueuer's use of the main connection
+        progress_conn = await asyncpg.connect(db_url)
+        progress = ProgressReporter(progress_conn, job_id)
 
         try:
             # Process the job
@@ -170,6 +176,7 @@ async def create_worker(conn: asyncpg.Connection) -> PgQueuer:
             JOBS_IN_PROGRESS.dec()
             await broker.close()
             await speaches.close()
+            await progress_conn.close()
 
     logger.info("Worker configured, entrypoint registered")
     return pgq
@@ -205,14 +212,19 @@ async def run_worker() -> None:
 
     try:
         # Create worker
-        pgq = await create_worker(conn)
+        pgq = await create_worker(conn, settings.database_url)
 
         # Set up signal handlers for graceful shutdown
-        stop_event = asyncio.Event()
+        shutdown_requested = False
 
         def signal_handler() -> None:
+            nonlocal shutdown_requested
             logger.info("Shutdown signal received")
-            stop_event.set()
+            shutdown_requested = True
+            # Cancel the run task
+            for task in asyncio.all_tasks():
+                if task is not asyncio.current_task():
+                    task.cancel()
 
         loop = asyncio.get_event_loop()
         for sig in (signal.SIGINT, signal.SIGTERM):
@@ -220,8 +232,14 @@ async def run_worker() -> None:
 
         logger.info("Worker running, waiting for jobs...")
 
-        # Run until stop event is set
-        await pgq.run(stop_event=stop_event)
+        # Run continuously
+        try:
+            await pgq.run()
+        except asyncio.CancelledError:
+            if shutdown_requested:
+                logger.info("Worker cancelled due to shutdown")
+            else:
+                raise
 
     finally:
         logger.info("Shutting down...")

@@ -1,0 +1,105 @@
+# Echo E2E Test Stack
+# 
+# Runs: broker, worker, mock-speaches, postgres
+#
+# Usage:
+#   docker compose -f tests/e2e/docker-compose.yml up -d --build
+#   pytest tests/e2e/test_echo_e2e.py -v
+#   docker compose -f tests/e2e/docker-compose.yml down -v
+
+services:
+  # PostgreSQL with PGQueuer schema
+  postgres:
+    image: postgres:16-alpine
+    container_name: echo-test-postgres
+    environment:
+      POSTGRES_USER: echo
+      POSTGRES_PASSWORD: echo
+      POSTGRES_DB: echo_test
+    ports:
+      - "5434:5432"
+    volumes:
+      - ./init-db.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U echo -d echo_test"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # Mock Speaches service
+  mock-speaches:
+    build:
+      context: ../mocks
+      dockerfile: Dockerfile.speaches
+    container_name: echo-test-speaches
+    environment:
+      PORT: "8000"
+      PROCESSING_DELAY: "0.5"  # Fast for tests
+      FAIL_RATE: "0.0"
+    ports:
+      - "8100:8000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 3
+
+  # Echo Broker
+  broker:
+    build:
+      context: ../..
+      dockerfile: tests/e2e/Dockerfile.broker
+    container_name: echo-test-broker
+    environment:
+      ECHO_HOST: "0.0.0.0"
+      ECHO_PORT: "8080"
+      ECHO_DATABASE_URL: "postgresql://echo:echo@postgres:5432/echo_test"
+      ECHO_STORAGE_DIR: "/storage"
+      ECHO_LOG_FORMAT: "json"
+      ECHO_LOG_LEVEL: "DEBUG"
+    ports:
+      - "8180:8080"
+    volumes:
+      - broker-storage:/storage
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # Echo Worker
+  worker:
+    build:
+      context: ../..
+      dockerfile: tests/e2e/Dockerfile.worker
+    container_name: echo-test-worker
+    environment:
+      ECHO_WORKER_BROKER_URL: "http://broker:8080"
+      ECHO_WORKER_SPEACHES_URL: "http://mock-speaches:8000"
+      ECHO_WORKER_DATABASE_URL: "postgresql://echo:echo@postgres:5432/echo_test"
+      ECHO_WORKER_LOG_FORMAT: "json"
+      ECHO_WORKER_LOG_LEVEL: "DEBUG"
+      ECHO_WORKER_METRICS_PORT: "9090"
+    ports:
+      - "9190:9090"
+    volumes:
+      - worker-temp:/tmp/echo
+    depends_on:
+      postgres:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
+      mock-speaches:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9090/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  broker-storage:
+  worker-temp:

@@ -3,7 +3,6 @@
 import asyncio
 import json
 from typing import Annotated, AsyncGenerator
-from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sse_starlette.sse import EventSourceResponse
@@ -24,7 +23,7 @@ POLL_INTERVAL = 0.5
 
 
 async def progress_event_generator(
-    job_id: UUID,
+    job_id: int,
     job_service: JobService,
 ) -> AsyncGenerator[dict[str, str], None]:
     """Generate SSE events for job progress.
@@ -92,7 +91,7 @@ async def progress_event_generator(
     },
 )
 async def stream_progress(
-    job_id: UUID,
+    job_id: int,
     job_service: Annotated[JobService, Depends(get_job_service)] = None,  # type: ignore[assignment]
 ) -> EventSourceResponse:
     """Stream job progress using Server-Sent Events.

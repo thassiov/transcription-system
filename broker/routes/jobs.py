@@ -1,7 +1,6 @@
 """Job management endpoints."""
 
 from typing import Annotated
-from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
@@ -62,7 +61,7 @@ async def list_jobs(
     responses={404: {"model": ErrorResponse}},
 )
 async def get_job(
-    job_id: UUID,
+    job_id: int,
     job_service: Annotated[JobService, Depends(get_job_service)] = None,  # type: ignore[assignment]
 ) -> JobDetail:
     """Get detailed job information.
@@ -108,7 +107,7 @@ async def get_batch_status(
     },
 )
 async def cancel_job(
-    job_id: UUID,
+    job_id: int,
     job_service: Annotated[JobService, Depends(get_job_service)] = None,  # type: ignore[assignment]
 ) -> JobCancelResponse:
     """Cancel a queued or running job.
@@ -146,7 +145,7 @@ async def cancel_job(
     responses={404: {"model": ErrorResponse}},
 )
 async def get_progress(
-    job_id: UUID,
+    job_id: int,
     job_service: Annotated[JobService, Depends(get_job_service)] = None,  # type: ignore[assignment]
 ) -> JobProgress:
     """Get current job progress.

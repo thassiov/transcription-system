@@ -1,5 +1,7 @@
 """Database connection and query utilities using asyncpg."""
 
+from __future__ import annotations
+
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
 from uuid import UUID
@@ -11,11 +13,11 @@ from broker.logging import get_logger
 
 logger = get_logger(__name__)
 
-# Global connection pool
-_pool: asyncpg.Pool[asyncpg.Record] | None = None
+# Global connection pool (type: asyncpg.Pool)
+_pool: asyncpg.Pool | None = None  # type: ignore[type-arg]
 
 
-async def init_pool() -> asyncpg.Pool[asyncpg.Record]:
+async def init_pool() -> asyncpg.Pool:  # type: ignore[type-arg]
     """Initialize the database connection pool.
 
     Call this once at application startup.
@@ -43,7 +45,7 @@ async def init_pool() -> asyncpg.Pool[asyncpg.Record]:
     return _pool
 
 
-async def _init_connection(conn: asyncpg.Connection[asyncpg.Record]) -> None:
+async def _init_connection(conn: asyncpg.Connection) -> None:  # type: ignore[type-arg]
     """Initialize each connection with custom type codecs."""
     # asyncpg handles UUID natively, but we can add custom codecs here if needed
     await conn.set_type_codec(
@@ -67,7 +69,7 @@ async def close_pool() -> None:
         logger.info("Database pool closed")
 
 
-def get_pool() -> asyncpg.Pool[asyncpg.Record]:
+def get_pool() -> asyncpg.Pool:  # type: ignore[type-arg]
     """Get the database connection pool.
 
     Raises:
@@ -79,7 +81,7 @@ def get_pool() -> asyncpg.Pool[asyncpg.Record]:
 
 
 @asynccontextmanager
-async def get_connection() -> AsyncIterator[asyncpg.Connection[asyncpg.Record]]:
+async def get_connection() -> AsyncIterator[asyncpg.Connection]:  # type: ignore[type-arg]
     """Get a database connection from the pool.
 
     Usage:
@@ -92,7 +94,7 @@ async def get_connection() -> AsyncIterator[asyncpg.Connection[asyncpg.Record]]:
 
 
 @asynccontextmanager
-async def get_transaction() -> AsyncIterator[asyncpg.Connection[asyncpg.Record]]:
+async def get_transaction() -> AsyncIterator[asyncpg.Connection]:  # type: ignore[type-arg]
     """Get a database connection with an active transaction.
 
     Usage:

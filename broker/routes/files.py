@@ -112,15 +112,22 @@ async def upload_result(
         await storage_service.save_output(file_id, "vtt", content.decode("utf-8"))
         files_saved.append("transcript.vtt")
 
+    # Look up job ID from file ID
+    job_id = await job_service.get_job_id_by_file_id(file_id)
+    if job_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Job not found for file: {file_id}",
+        )
+
     # Update job with result
-    job_id = file_id  # Same ID
     await job_service.mark_completed(
         job_id=job_id,
         result=result_data,
         processing_time=result_data.get("processing_time", 0),
     )
 
-    log.info("Result uploaded", files_saved=files_saved)
+    log.info("Result uploaded", files_saved=files_saved, job_id=job_id)
 
     return ResultUploadResponse(
         job_id=job_id,

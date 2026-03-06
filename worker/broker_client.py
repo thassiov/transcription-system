@@ -110,11 +110,11 @@ class BrokerClient:
         try:
             client = await self._get_client()
 
-            # Prepare multipart form data
-            files: dict[str, tuple[str, str | bytes, str]] = {
-                "result": ("result.json", json.dumps(result), "application/json"),
-            }
+            # result is a form field, not a file
+            data = {"result": json.dumps(result)}
 
+            # Additional outputs are files
+            files: dict[str, tuple[str, str | bytes, str]] = {}
             if srt:
                 files["srt"] = ("transcript.srt", srt, "text/plain")
             if txt:
@@ -122,7 +122,7 @@ class BrokerClient:
             if vtt:
                 files["vtt"] = ("transcript.vtt", vtt, "text/plain")
 
-            response = await client.post(url, files=files)
+            response = await client.post(url, data=data, files=files if files else None)
             response.raise_for_status()
 
             log.info("Upload complete", files=list(files.keys()))
