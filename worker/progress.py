@@ -58,11 +58,12 @@ class ProgressReporter:
             f"NOTIFY {PROGRESS_CHANNEL}, '{escaped_payload}'"
         )
 
-        logger.debug(
-            "Progress reported",
+        logger.info(
+            "Progress update",
             job_id=self.job_id,
             stage=stage,
             percent=percent,
+            message=message or "",
         )
 
     async def downloading(self, percent: int = 0) -> None:

@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from broker import __version__
 from broker.config import get_settings
 from broker.database import close_pool, init_pool
+from broker.services.progress_listener import start_progress_listener, stop_progress_listener
 from broker.logging import configure_logging, get_logger
 from broker.routes import (
     files_router,
@@ -42,10 +43,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Initialize database pool
     await init_pool()
 
+    # Start progress listener (LISTEN for worker notifications)
+    await start_progress_listener()
+
     yield
 
     # Shutdown
     logger.info("Shutting down Echo Broker")
+    await stop_progress_listener()
     await close_pool()
 
 
