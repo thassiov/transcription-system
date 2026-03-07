@@ -39,6 +39,7 @@ help:
 	@echo ""
 	@echo "  Combined:"
 	@echo "    quality       Run ALL quality checks, output to .reports/"
+	@echo "    quality-summary  Show summary of last quality run"
 	@echo "    check-all     Run lint, typecheck, security, test (fails on error)"
 	@echo ""
 	@echo "  Maintenance:"
@@ -118,6 +119,9 @@ wily-rank:
 check-all: lint typecheck security test
 	@echo ""
 	@echo "All checks passed!"
+
+quality-summary:
+	@./scripts/quality-summary.sh $(REPORT_DIR)
 
 # Full quality report - runs all checks and saves to .reports/
 quality:
