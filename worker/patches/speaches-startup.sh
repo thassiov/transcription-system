@@ -257,10 +257,15 @@ else
 fi
 
 # Start speaches in background for model downloads
-# Redirect output to log file for progress parsing, and also to stdout via tee
+# Redirect output to log file for progress parsing
 update_status "initializing" "starting_server" "Starting speaches server..."
-$SPEACHES_CMD 2>&1 | tee -a "$SPEACHES_LOG" &
+$SPEACHES_CMD >> "$SPEACHES_LOG" 2>&1 &
 SERVER_PID=$!
+log "Speaches started with PID: $SERVER_PID"
+
+# Tail log in background so it appears in docker logs
+tail -f "$SPEACHES_LOG" 2>/dev/null &
+TAIL_PID=$!
 
 # Wait for server to be ready
 for i in {1..60}; do
@@ -313,11 +318,20 @@ fi
 if [ $PATCHES_APPLIED -eq 1 ]; then
     log "Patches applied, restarting server..."
     
-    # Kill the temporary speaches server (and tee)
+    # Kill the temporary speaches server and tail
+    kill $TAIL_PID 2>/dev/null || true
     kill $SERVER_PID 2>/dev/null || true
-    # Also kill any tee processes that might be orphaned
-    pkill -f "tee.*speaches.log" 2>/dev/null || true
-    wait $SERVER_PID 2>/dev/null || true
+    
+    # Wait with timeout
+    for i in {1..10}; do
+        if ! kill -0 $SERVER_PID 2>/dev/null; then
+            break
+        fi
+        sleep 1
+    done
+    
+    # Force kill if still running
+    kill -9 $SERVER_PID 2>/dev/null || true
     
     # Mark as ready and update status BEFORE starting final server
     touch "$READY_FILE"
