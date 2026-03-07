@@ -17,7 +17,8 @@ logger = structlog.get_logger(__name__)
 class UploadResponse:
     """Response from file upload."""
 
-    job_id: str
+    job_id: int  # PGQueuer integer ID for job status
+    file_id: str  # UUID string for file downloads
     status: str
     original_name: str
     duration_seconds: float | None
@@ -29,7 +30,8 @@ class UploadResponse:
 class JobStatus:
     """Job status information."""
 
-    job_id: str
+    job_id: int  # PGQueuer integer ID
+    file_id: str  # UUID string for file downloads
     status: str
     original_name: str
     duration_seconds: float | None
@@ -49,7 +51,8 @@ class JobStatus:
 class TranscriptionResult:
     """Transcription result with files."""
 
-    job_id: str
+    job_id: int  # PGQueuer integer ID
+    file_id: str  # UUID string for file downloads
     language: str | None
     speakers: list[str]
     word_count: int | None
@@ -180,6 +183,7 @@ class BrokerClient:
         data = response.json()
         result = UploadResponse(
             job_id=data["job_id"],
+            file_id=data["file_id"],
             status=data["status"],
             original_name=data["original_name"],
             duration_seconds=data.get("duration_seconds"),
@@ -187,14 +191,14 @@ class BrokerClient:
             message=data.get("message", ""),
         )
 
-        log.info("upload_successful", job_id=result.job_id)
+        log.info("upload_successful", job_id=result.job_id, file_id=result.file_id)
         return result
 
-    async def get_job(self, job_id: str) -> JobStatus:
+    async def get_job(self, job_id: int) -> JobStatus:
         """Get job status and details.
 
         Args:
-            job_id: Job UUID
+            job_id: PGQueuer integer job ID
 
         Returns:
             JobStatus with current state
@@ -221,6 +225,7 @@ class BrokerClient:
         data = response.json()
         return JobStatus(
             job_id=data["job_id"],
+            file_id=data["file_id"],
             status=data["status"],
             original_name=data.get("original_name", ""),
             duration_seconds=data.get("duration_seconds"),
@@ -236,11 +241,11 @@ class BrokerClient:
             error=data.get("error"),
         )
 
-    async def get_jobs_batch(self, job_ids: list[str]) -> dict[str, JobStatus]:
+    async def get_jobs_batch(self, job_ids: list[int]) -> dict[int, JobStatus]:
         """Get status of multiple jobs at once.
 
         Args:
-            job_ids: List of job UUIDs
+            job_ids: List of PGQueuer integer job IDs
 
         Returns:
             Dict mapping job_id to JobStatus
@@ -269,11 +274,13 @@ class BrokerClient:
             raise BrokerError(error_msg, response.status_code)
 
         data = response.json()
-        results: dict[str, JobStatus] = {}
+        results: dict[int, JobStatus] = {}
 
-        for job_id, job_data in data.get("jobs", {}).items():
+        for job_id_str, job_data in data.get("jobs", {}).items():
+            job_id = int(job_id_str)  # JSON keys are strings
             results[job_id] = JobStatus(
                 job_id=job_id,
+                file_id=job_data["file_id"],
                 status=job_data.get("status", "unknown"),
                 original_name=job_data.get("original_name", ""),
                 duration_seconds=job_data.get("duration_seconds"),
@@ -294,13 +301,13 @@ class BrokerClient:
 
     async def download_result(
         self,
-        job_id: str,
+        job_id: int,
         output_formats: list[str] | None = None,
     ) -> TranscriptionResult:
         """Download transcription results.
 
         Args:
-            job_id: Job UUID
+            job_id: PGQueuer integer job ID
             output_formats: Formats to download (defaults to settings)
 
         Returns:
@@ -309,13 +316,14 @@ class BrokerClient:
         Raises:
             BrokerError: If download fails
         """
-        if output_formats is None:
-            output_formats = get_settings().output_formats
+        formats_to_download = (
+            output_formats if output_formats is not None else get_settings().output_formats
+        )
 
-        log = logger.bind(job_id=job_id, formats=output_formats)
+        log = logger.bind(job_id=job_id, formats=formats_to_download)
         log.info("downloading_results")
 
-        # First get job details for metadata
+        # First get job details for metadata and file_id
         job = await self.get_job(job_id)
 
         if job.status != "successful":
@@ -323,11 +331,11 @@ class BrokerClient:
 
         files: dict[str, str] = {}
 
-        # Download each requested format
-        for fmt in output_formats:
+        # Download each requested format using file_id (not job_id)
+        for fmt in formats_to_download:
             try:
                 response = await self.client.get(
-                    f"/files/{job_id}/result",
+                    f"/files/{job.file_id}/result",
                     params={"format": fmt},
                 )
 
@@ -349,6 +357,7 @@ class BrokerClient:
         # Build metadata
         metadata = {
             "job_id": job_id,
+            "file_id": job.file_id,
             "original_name": job.original_name,
             "broker_url": self.base_url,
             "source": {
@@ -364,6 +373,7 @@ class BrokerClient:
 
         result = TranscriptionResult(
             job_id=job_id,
+            file_id=job.file_id,
             language=job.result.get("language_detected") if job.result else None,
             speakers=job.result.get("speakers", []) if job.result else [],
             word_count=job.result.get("word_count") if job.result else None,
@@ -375,11 +385,11 @@ class BrokerClient:
         log.info("download_complete", formats=list(files.keys()))
         return result
 
-    async def get_progress(self, job_id: str) -> dict:
+    async def get_progress(self, job_id: int) -> dict:
         """Get current job progress.
 
         Args:
-            job_id: Job UUID
+            job_id: PGQueuer integer job ID
 
         Returns:
             Progress dict with stage, percent, message

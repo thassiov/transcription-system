@@ -171,6 +171,7 @@ class JobService:
                 js.job_id,
                 js.status,
                 js.created_at,
+                jm.file_id,
                 f.original_name,
                 f.audio_duration_seconds AS duration_seconds,
                 jm.language,
@@ -196,9 +197,10 @@ class JobService:
 
         # Build outputs dict if job completed
         outputs = None
+        file_id = row["file_id"]
         if row["status"] == "successful":
             outputs = {
-                fmt: f"/files/{job_id}/result?format={fmt}"
+                fmt: f"/files/{file_id}/result?format={fmt}"
                 for fmt in (row["output_formats"] or ["json", "srt", "txt"])
             }
 
@@ -218,6 +220,7 @@ class JobService:
 
         return JobDetail(
             job_id=row["job_id"],
+            file_id=file_id,
             status=JobStatus(row["status"]),
             original_name=row["original_name"],
             duration_seconds=row["duration_seconds"],

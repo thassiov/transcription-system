@@ -81,7 +81,8 @@ class TestUploadResponse:
     def test_creation(self) -> None:
         """Test creating upload response."""
         response = UploadResponse(
-            job_id="test-123",
+            job_id=123,
+            file_id="file-uuid-123",
             status="queued",
             original_name="video.mp4",
             duration_seconds=120.5,
@@ -89,7 +90,8 @@ class TestUploadResponse:
             message="File queued",
         )
 
-        assert response.job_id == "test-123"
+        assert response.job_id == 123
+        assert response.file_id == "file-uuid-123"
         assert response.status == "queued"
         assert response.duration_seconds == 120.5
 
@@ -100,7 +102,8 @@ class TestJobStatus:
     def test_creation(self) -> None:
         """Test creating job status."""
         status = JobStatus(
-            job_id="test-123",
+            job_id=123,
+            file_id="file-uuid-123",
             status="successful",
             original_name="video.mp4",
             duration_seconds=120.5,
@@ -110,13 +113,14 @@ class TestJobStatus:
             processing_time_seconds=115,
             options={"language": "auto"},
             result={"language_detected": "en"},
-            outputs={"json": "/files/test/result.json"},
+            outputs={"json": "/files/file-uuid-123/result.json"},
             stage="complete",
             percent=100,
             error=None,
         )
 
-        assert status.job_id == "test-123"
+        assert status.job_id == 123
+        assert status.file_id == "file-uuid-123"
         assert status.status == "successful"
         assert status.processing_time_seconds == 115
 
@@ -127,7 +131,8 @@ class TestTranscriptionResult:
     def test_creation(self) -> None:
         """Test creating transcription result."""
         result = TranscriptionResult(
-            job_id="test-123",
+            job_id=123,
+            file_id="file-uuid-123",
             language="en",
             speakers=["SPEAKER_00", "SPEAKER_01"],
             word_count=500,
@@ -136,7 +141,8 @@ class TestTranscriptionResult:
             metadata={"broker_url": "http://broker"},
         )
 
-        assert result.job_id == "test-123"
+        assert result.job_id == 123
+        assert result.file_id == "file-uuid-123"
         assert result.language == "en"
         assert len(result.speakers) == 2
         assert "json" in result.files
@@ -182,7 +188,8 @@ class TestBrokerClientUpload:
             return_value=httpx.Response(
                 202,
                 json={
-                    "job_id": "job-123",
+                    "job_id": 123,
+                    "file_id": "file-uuid-123",
                     "status": "queued",
                     "original_name": "test.wav",
                     "duration_seconds": 60.0,
@@ -199,7 +206,8 @@ class TestBrokerClientUpload:
         async with BrokerClient() as client:
             result = await client.upload(audio_file)
 
-        assert result.job_id == "job-123"
+        assert result.job_id == 123
+        assert result.file_id == "file-uuid-123"
         assert result.status == "queued"
 
     @pytest.mark.asyncio
@@ -213,7 +221,8 @@ class TestBrokerClientUpload:
             return_value=httpx.Response(
                 202,
                 json={
-                    "job_id": "job-123",
+                    "job_id": 123,
+                    "file_id": "file-uuid-123",
                     "status": "queued",
                     "original_name": "custom.wav",
                     "duration_seconds": None,
@@ -264,11 +273,12 @@ class TestBrokerClientGetJob:
         """Test getting job status."""
         import respx
 
-        respx.get("http://test-broker:8080/jobs/job-123").mock(
+        respx.get("http://test-broker:8080/jobs/123").mock(
             return_value=httpx.Response(
                 200,
                 json={
-                    "job_id": "job-123",
+                    "job_id": 123,
+                    "file_id": "file-uuid-123",
                     "status": "successful",
                     "original_name": "test.wav",
                     "duration_seconds": 60.0,
@@ -281,9 +291,10 @@ class TestBrokerClientGetJob:
         )
 
         async with BrokerClient() as client:
-            result = await client.get_job("job-123")
+            result = await client.get_job(123)
 
-        assert result.job_id == "job-123"
+        assert result.job_id == 123
+        assert result.file_id == "file-uuid-123"
         assert result.status == "successful"
 
     @pytest.mark.asyncio
@@ -291,11 +302,11 @@ class TestBrokerClientGetJob:
         """Test getting non-existent job."""
         import respx
 
-        respx.get("http://test-broker:8080/jobs/missing").mock(return_value=httpx.Response(404))
+        respx.get("http://test-broker:8080/jobs/999").mock(return_value=httpx.Response(404))
 
         async with BrokerClient() as client:
             with pytest.raises(BrokerError) as exc_info:
-                await client.get_job("missing")
+                await client.get_job(999)
 
         assert exc_info.value.status_code == 404
 
@@ -321,19 +332,19 @@ class TestBrokerClientBatchStatus:
                 200,
                 json={
                     "jobs": {
-                        "job-1": {"status": "successful"},
-                        "job-2": {"status": "queued"},
+                        "1": {"status": "successful", "file_id": "file-uuid-1"},
+                        "2": {"status": "queued", "file_id": "file-uuid-2"},
                     }
                 },
             )
         )
 
         async with BrokerClient() as client:
-            result = await client.get_jobs_batch(["job-1", "job-2"])
+            result = await client.get_jobs_batch([1, 2])
 
         assert len(result) == 2
-        assert result["job-1"].status == "successful"
-        assert result["job-2"].status == "queued"
+        assert result[1].status == "successful"
+        assert result[2].status == "queued"
 
 
 class TestBrokerClientDownloadResult:
@@ -345,11 +356,12 @@ class TestBrokerClientDownloadResult:
         import respx
 
         # Mock job status
-        respx.get("http://test-broker:8080/jobs/job-123").mock(
+        respx.get("http://test-broker:8080/jobs/123").mock(
             return_value=httpx.Response(
                 200,
                 json={
-                    "job_id": "job-123",
+                    "job_id": 123,
+                    "file_id": "file-uuid-123",
                     "status": "successful",
                     "original_name": "test.wav",
                     "duration_seconds": 60.0,
@@ -361,21 +373,22 @@ class TestBrokerClientDownloadResult:
             )
         )
 
-        # Mock result download
+        # Mock result download (uses file_id)
         respx.get(
-            "http://test-broker:8080/files/job-123/result",
+            "http://test-broker:8080/files/file-uuid-123/result",
             params={"format": "json"},
         ).mock(return_value=httpx.Response(200, text='{"text": "Hello"}'))
 
         respx.get(
-            "http://test-broker:8080/files/job-123/result",
+            "http://test-broker:8080/files/file-uuid-123/result",
             params={"format": "txt"},
         ).mock(return_value=httpx.Response(200, text="Hello"))
 
         async with BrokerClient() as client:
-            result = await client.download_result("job-123", output_formats=["json", "txt"])
+            result = await client.download_result(123, output_formats=["json", "txt"])
 
-        assert result.job_id == "job-123"
+        assert result.job_id == 123
+        assert result.file_id == "file-uuid-123"
         assert result.language == "en"
         assert "json" in result.files
         assert "txt" in result.files
@@ -387,11 +400,12 @@ class TestBrokerClientDownloadResult:
         """Test download when job not successful."""
         import respx
 
-        respx.get("http://test-broker:8080/jobs/job-123").mock(
+        respx.get("http://test-broker:8080/jobs/123").mock(
             return_value=httpx.Response(
                 200,
                 json={
-                    "job_id": "job-123",
+                    "job_id": 123,
+                    "file_id": "file-uuid-123",
                     "status": "failed",
                     "original_name": "test.wav",
                 },
@@ -400,7 +414,7 @@ class TestBrokerClientDownloadResult:
 
         async with BrokerClient() as client:
             with pytest.raises(BrokerError, match="Job not successful"):
-                await client.download_result("job-123")
+                await client.download_result(123)
 
 
 class TestBrokerClientProgress:
@@ -413,7 +427,7 @@ class TestBrokerClientProgress:
         """Test getting job progress."""
         import respx
 
-        respx.get("http://test-broker:8080/jobs/job-123/progress").mock(
+        respx.get("http://test-broker:8080/jobs/123/progress").mock(
             return_value=httpx.Response(
                 200,
                 json={
@@ -425,7 +439,7 @@ class TestBrokerClientProgress:
         )
 
         async with BrokerClient() as client:
-            result = await client.get_progress("job-123")
+            result = await client.get_progress(123)
 
         assert result["stage"] == "transcribing"
         assert result["percent"] == 45
@@ -437,10 +451,10 @@ class TestBrokerClientProgress:
         """Test progress when broker returns error."""
         import respx
 
-        respx.get("http://test-broker:8080/jobs/job-123/progress").mock(
+        respx.get("http://test-broker:8080/jobs/123/progress").mock(
             return_value=httpx.Response(500, json={"error": "Internal error"})
         )
 
         async with BrokerClient() as client:
             with pytest.raises(BrokerError):
-                await client.get_progress("job-123")
+                await client.get_progress(123)

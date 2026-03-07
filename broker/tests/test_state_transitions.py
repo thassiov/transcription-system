@@ -25,6 +25,7 @@ Invalid Transitions:
 
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 import pytest
 
@@ -312,6 +313,7 @@ class TestJobStateQueries:
         """Test that get_job checks both pgqueuer and pgqueuer_log."""
         mock_row = {
             "job_id": 123,
+            "file_id": uuid4(),
             "status": "successful",
             "created_at": datetime.now(UTC),
             "original_name": "test.wav",

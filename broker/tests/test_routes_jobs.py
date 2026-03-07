@@ -111,6 +111,7 @@ class TestGetJob:
         file_id = uuid4()
         job = JobDetail(
             job_id=job_id,
+            file_id=file_id,
             status=JobStatus.SUCCESSFUL,
             original_name="meeting.mp4",
             duration_seconds=3600.0,

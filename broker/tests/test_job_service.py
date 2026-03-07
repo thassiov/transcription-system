@@ -210,6 +210,7 @@ class TestGetJob:
         """Test that get_job returns JobDetail."""
         mock_row = {
             "job_id": 123,
+            "file_id": uuid4(),
             "status": "queued",
             "created_at": datetime.now(UTC),
             "original_name": "test.wav",
@@ -230,6 +231,7 @@ class TestGetJob:
 
         assert isinstance(job, JobDetail)
         assert job.job_id == 123
+        assert job.file_id == mock_row["file_id"]
         assert job.status == JobStatus.QUEUED
         assert job.original_name == "test.wav"
 
@@ -250,8 +252,10 @@ class TestGetJob:
             "segments": [{"text": "Hello"}, {"text": "World"}],
         }
 
+        file_id = uuid4()
         mock_row = {
             "job_id": 123,
+            "file_id": file_id,
             "status": "successful",
             "created_at": datetime.now(UTC),
             "original_name": "test.wav",
@@ -271,10 +275,13 @@ class TestGetJob:
             job = await service.get_job(123)
 
         assert job.status == JobStatus.SUCCESSFUL
+        assert job.file_id == file_id
         assert job.result is not None
         assert job.result["language_detected"] == "en"
         assert job.result["word_count"] == 150
         assert job.outputs is not None
+        # Verify outputs use file_id, not job_id
+        assert f"/files/{file_id}/result" in job.outputs["json"]
 
 
 class TestCancelJob:

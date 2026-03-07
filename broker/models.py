@@ -104,6 +104,7 @@ class JobDetail(BaseModel):
     """Full job information."""
 
     job_id: int
+    file_id: UUID  # Needed for file downloads
     status: JobStatus
     original_name: str
     duration_seconds: float | None = None

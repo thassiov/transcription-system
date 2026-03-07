@@ -249,13 +249,13 @@ class TestSyncWithRegistry:
 
         # Add as processing
         temp_registry.add(video)
-        temp_registry.update_job(video, "job-123", "http://broker")
+        temp_registry.update_job(video, 123, "file-uuid-123", "http://broker")
 
         to_process, to_check = sync_with_registry([video], temp_registry)
 
         assert len(to_process) == 0
         assert len(to_check) == 1
-        assert to_check[0].job_id == "job-123"
+        assert to_check[0].job_id == 123
 
     def test_retries_interrupted_extraction(self, data_dir: Path, temp_registry: Registry) -> None:
         """Test that interrupted extraction is retried."""

@@ -43,17 +43,18 @@ class TestRegistry:
         """Test retrieving by job ID."""
         path = Path("/test/video.mp4")
         temp_registry.add(path)
-        temp_registry.update_job(path, "job-123", "http://broker:8080")
+        temp_registry.update_job(path, 123, "file-uuid-123", "http://broker:8080")
 
-        record = temp_registry.get_by_job_id("job-123")
+        record = temp_registry.get_by_job_id(123)
         assert record is not None
-        assert record.job_id == "job-123"
+        assert record.job_id == 123
+        assert record.file_id == "file-uuid-123"
         assert record.broker_url == "http://broker:8080"
         assert record.status == FileStatus.PROCESSING
 
     def test_get_by_job_id_not_found(self, temp_registry: Registry) -> None:
         """Test get_by_job_id returns None for non-existent job."""
-        record = temp_registry.get_by_job_id("nonexistent")
+        record = temp_registry.get_by_job_id(999)
         assert record is None
 
     def test_get_by_status(self, temp_registry: Registry) -> None:
@@ -146,16 +147,16 @@ class TestRegistry:
         temp_registry.add(Path("/test/video2.mp4"))
         temp_registry.add(Path("/test/video3.mp4"))
 
-        temp_registry.update_job(Path("/test/video1.mp4"), "job-1", "http://broker")
-        temp_registry.update_job(Path("/test/video2.mp4"), "job-2", "http://broker")
+        temp_registry.update_job(Path("/test/video1.mp4"), 1, "file-uuid-1", "http://broker")
+        temp_registry.update_job(Path("/test/video2.mp4"), 2, "file-uuid-2", "http://broker")
 
         # Get all job IDs
         all_jobs = temp_registry.get_all_job_ids()
-        assert set(all_jobs) == {"job-1", "job-2"}
+        assert set(all_jobs) == {1, 2}
 
         # Get job IDs filtered by status
         processing_jobs = temp_registry.get_all_job_ids(FileStatus.PROCESSING)
-        assert set(processing_jobs) == {"job-1", "job-2"}
+        assert set(processing_jobs) == {1, 2}
 
         pending_jobs = temp_registry.get_all_job_ids(FileStatus.PENDING)
         assert pending_jobs == []

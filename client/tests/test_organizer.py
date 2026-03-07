@@ -20,7 +20,8 @@ from client.organizer import (
 def sample_result() -> TranscriptionResult:
     """Create a sample transcription result."""
     return TranscriptionResult(
-        job_id="test-job-123",
+        job_id=123,
+        file_id="file-uuid-123",
         language="en",
         speakers=["SPEAKER_00", "SPEAKER_01"],
         word_count=500,
@@ -95,7 +96,8 @@ class TestOrganizeOutput:
         assert metadata_path.exists()
 
         metadata = json.loads(metadata_path.read_text())
-        assert metadata["job_id"] == "test-job-123"
+        assert metadata["job_id"] == 123
+        assert metadata["file_id"] == "file-uuid-123"
         assert metadata["original_file"] == "recording.mp4"
         assert metadata["result"]["language"] == "en"
         assert metadata["result"]["speakers"] == ["SPEAKER_00", "SPEAKER_01"]
@@ -159,7 +161,8 @@ class TestBuildMetadata:
         metadata = build_metadata(video, sample_result)
 
         assert metadata["original_file"] == "recording.mp4"
-        assert metadata["job_id"] == "test-job-123"
+        assert metadata["job_id"] == 123
+        assert metadata["file_id"] == "file-uuid-123"
         assert metadata["broker_url"] == "http://broker:8080"
         assert metadata["source"]["file_size_bytes"] == 1024
         assert metadata["source"]["format"] == "mp4"

@@ -32,7 +32,8 @@ class FileRecord:
     file_size: int | None
     file_hash: str | None
     status: FileStatus
-    job_id: str | None
+    job_id: int | None  # PGQueuer integer ID for job status
+    file_id: str | None  # UUID string for file downloads
     broker_url: str | None
     audio_path: str | None
     audio_duration: float | None
@@ -59,7 +60,8 @@ CREATE TABLE IF NOT EXISTS files (
     error TEXT,
 
     -- Broker job tracking
-    job_id TEXT,
+    job_id INTEGER,        -- PGQueuer integer ID for job status
+    file_id TEXT,          -- UUID string for file downloads
     broker_url TEXT,
 
     -- Audio extraction
@@ -78,6 +80,7 @@ CREATE TABLE IF NOT EXISTS files (
 
 CREATE INDEX IF NOT EXISTS idx_files_status ON files(status);
 CREATE INDEX IF NOT EXISTS idx_files_job_id ON files(job_id);
+CREATE INDEX IF NOT EXISTS idx_files_file_id ON files(file_id);
 CREATE INDEX IF NOT EXISTS idx_files_hash ON files(file_hash);
 """
 
@@ -129,6 +132,7 @@ class Registry:
             file_hash=row["file_hash"],
             status=FileStatus(row["status"]),
             job_id=row["job_id"],
+            file_id=row["file_id"],
             broker_url=row["broker_url"],
             audio_path=row["audio_path"],
             audio_duration=row["audio_duration"],
@@ -189,11 +193,11 @@ class Registry:
 
             return self._row_to_record(row) if row else None
 
-    def get_by_job_id(self, job_id: str) -> FileRecord | None:
+    def get_by_job_id(self, job_id: int) -> FileRecord | None:
         """Get a file record by its job ID.
 
         Args:
-            job_id: Broker job ID
+            job_id: PGQueuer integer job ID
 
         Returns:
             FileRecord or None if not found
@@ -223,14 +227,14 @@ class Registry:
 
             return [self._row_to_record(row) for row in rows]
 
-    def get_all_job_ids(self, status: FileStatus | None = None) -> list[str]:
+    def get_all_job_ids(self, status: FileStatus | None = None) -> list[int]:
         """Get all job IDs, optionally filtered by status.
 
         Args:
             status: Optional status filter
 
         Returns:
-            List of job IDs
+            List of PGQueuer integer job IDs
         """
         with self._connect() as conn:
             if status:
@@ -265,25 +269,28 @@ class Registry:
     def update_job(
         self,
         local_path: Path,
-        job_id: str,
+        job_id: int,
+        file_id: str,
         broker_url: str,
     ) -> None:
         """Update the job information for a file.
 
         Args:
             local_path: Path to the file
-            job_id: Broker job ID
+            job_id: PGQueuer integer job ID
+            file_id: UUID string for file downloads
             broker_url: Broker URL used
         """
         with self._connect() as conn:
             conn.execute(
                 """
                 UPDATE files
-                SET job_id = ?, broker_url = ?, status = ?, submitted_at = ?
+                SET job_id = ?, file_id = ?, broker_url = ?, status = ?, submitted_at = ?
                 WHERE local_path = ?
                 """,
                 (
                     job_id,
+                    file_id,
                     broker_url,
                     FileStatus.PROCESSING.value,
                     datetime.now(UTC).isoformat(),

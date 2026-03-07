@@ -119,6 +119,7 @@ def build_metadata(original_path: Path, result: TranscriptionResult) -> dict:
     return {
         "original_file": original_path.name,
         "job_id": result.job_id,
+        "file_id": result.file_id,
         "broker_url": result.metadata.get("broker_url"),
         "source": {
             "file_size_bytes": file_size,

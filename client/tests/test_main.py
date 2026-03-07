@@ -46,7 +46,9 @@ def mock_broker() -> AsyncMock:
     """Create mock broker client."""
     broker = AsyncMock()
     broker.health_check = AsyncMock(return_value=True)
-    broker.upload = AsyncMock(return_value=MagicMock(job_id="test-job-123"))
+    broker.upload = AsyncMock(
+        return_value=MagicMock(job_id=123, file_id="file-uuid-123")
+    )
     broker.get_jobs_batch = AsyncMock(return_value={})
     broker.download_result = AsyncMock()
     broker.__aenter__ = AsyncMock(return_value=broker)
@@ -146,7 +148,8 @@ class TestProcessFile:
         record = registry.get_by_path(test_file)
         assert record is not None
         assert record.status == FileStatus.PROCESSING
-        assert record.job_id == "test-job-123"
+        assert record.job_id == 123
+        assert record.file_id == "file-uuid-123"
 
     @pytest.mark.asyncio
     async def test_extraction_failure(
@@ -233,16 +236,17 @@ class TestCheckAndDownloadResults:
         test_file = mock_settings.data_dir / "video.mp4"
         test_file.write_bytes(b"test")
         registry.add(test_file)
-        registry.update_job(test_file, "job-123", "http://broker")
+        registry.update_job(test_file, 123, "file-uuid-123", "http://broker")
 
         # Mock batch status response
         mock_broker.get_jobs_batch.return_value = {
-            "job-123": MagicMock(status="successful"),
+            123: MagicMock(status="successful", file_id="file-uuid-123"),
         }
 
         # Mock download result
         mock_broker.download_result.return_value = MagicMock(
-            job_id="job-123",
+            job_id=123,
+            file_id="file-uuid-123",
             files={"json": "{}", "srt": "1\n..."},
             metadata={},
             language="en",
@@ -274,10 +278,10 @@ class TestCheckAndDownloadResults:
         test_file = mock_settings.data_dir / "video.mp4"
         test_file.write_bytes(b"test")
         registry.add(test_file)
-        registry.update_job(test_file, "job-123", "http://broker")
+        registry.update_job(test_file, 123, "file-uuid-123", "http://broker")
 
         mock_broker.get_jobs_batch.return_value = {
-            "job-123": MagicMock(status="exception", error="Processing error"),
+            123: MagicMock(status="exception", error="Processing error"),
         }
 
         completed, failed = await check_and_download_results(registry, mock_broker)

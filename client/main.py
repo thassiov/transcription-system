@@ -74,10 +74,14 @@ async def process_file(
             },
         )
 
-        # Update registry with job info
-        registry.update_job(path, upload_response.job_id, settings.broker_url)
+        # Update registry with job info (job_id for status, file_id for downloads)
+        registry.update_job(
+            path, upload_response.job_id, upload_response.file_id, settings.broker_url
+        )
 
-        log.info("upload_complete", job_id=upload_response.job_id)
+        log.info(
+            "upload_complete", job_id=upload_response.job_id, file_id=upload_response.file_id
+        )
 
         # Cleanup extracted audio
         await cleanup_audio(audio_info.path)
