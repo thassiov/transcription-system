@@ -1,4 +1,4 @@
-.PHONY: lint format typecheck test test-e2e security deadcode complexity audit check-all clean help
+.PHONY: lint format typecheck test test-e2e security deadcode complexity audit check-all quality clean help
 
 PYTHON := python3
 RUFF   := ruff
@@ -11,6 +11,9 @@ WILY   := wily
 # Source directories
 SRC_DIRS := broker/ worker/ client/
 TEST_DIRS := broker/tests/ worker/tests/ client/tests/
+
+# Output directory for quality reports
+REPORT_DIR := .reports
 
 help:
 	@echo "Available targets:"
@@ -35,10 +38,11 @@ help:
 	@echo "    complexity-full  Show radon complexity report (all files)"
 	@echo ""
 	@echo "  Combined:"
-	@echo "    check-all     Run all checks (lint, typecheck, security, test)"
+	@echo "    quality       Run ALL quality checks, output to .reports/"
+	@echo "    check-all     Run lint, typecheck, security, test (fails on error)"
 	@echo ""
 	@echo "  Maintenance:"
-	@echo "    clean         Remove cache directories"
+	@echo "    clean         Remove cache directories and reports"
 
 # =============================================================================
 # Linting & Formatting
@@ -115,10 +119,71 @@ check-all: lint typecheck security test
 	@echo ""
 	@echo "All checks passed!"
 
+# Full quality report - runs all checks and saves to .reports/
+quality:
+	@mkdir -p $(REPORT_DIR)
+	@echo "Running all quality checks..."
+	@echo ""
+	@# Ruff
+	@echo "[1/7] Ruff (linting)..."
+	@$(RUFF) check $(SRC_DIRS) > $(REPORT_DIR)/ruff.txt 2>&1 || true
+	@$(RUFF) check $(SRC_DIRS) --statistics 2>&1 | tail -20 > $(REPORT_DIR)/ruff-summary.txt || true
+	@# Mypy
+	@echo "[2/7] Mypy (type checking)..."
+	@$(MYPY) $(SRC_DIRS) > $(REPORT_DIR)/mypy.txt 2>&1 || true
+	@# Bandit
+	@echo "[3/7] Bandit (security)..."
+	@$(BANDIT) -r $(SRC_DIRS) -c pyproject.toml -f txt > $(REPORT_DIR)/bandit.txt 2>&1 || true
+	@# pip-audit
+	@echo "[4/7] pip-audit (dependencies)..."
+	@pip-audit > $(REPORT_DIR)/pip-audit.txt 2>&1 || true
+	@# Vulture
+	@echo "[5/7] Vulture (dead code)..."
+	@$(VULTURE) $(SRC_DIRS) --min-confidence 80 --exclude "*/tests/*" > $(REPORT_DIR)/vulture.txt 2>&1 || true
+	@# Radon
+	@echo "[6/7] Radon (complexity)..."
+	@radon cc $(SRC_DIRS) -a -s --exclude "*/tests/*" > $(REPORT_DIR)/radon-cc.txt 2>&1
+	@radon mi $(SRC_DIRS) -s --exclude "*/tests/*" > $(REPORT_DIR)/radon-mi.txt 2>&1
+	@# Pytest with coverage
+	@echo "[7/7] Pytest (tests + coverage)..."
+	@$(PYTEST) $(TEST_DIRS) -q --cov=broker --cov=worker --cov=client \
+		--cov-report=term-missing > $(REPORT_DIR)/pytest.txt 2>&1 || true
+	@# Generate summary
+	@echo ""
+	@echo "==========================================="
+	@echo "          QUALITY REPORT SUMMARY"
+	@echo "==========================================="
+	@echo ""
+	@echo "Ruff (lint):"
+	@grep -E "^Found [0-9]+ errors" $(REPORT_DIR)/ruff.txt 2>/dev/null || echo "  No errors found"
+	@echo ""
+	@echo "Mypy (types):"
+	@grep -E "^Found [0-9]+ errors" $(REPORT_DIR)/mypy.txt 2>/dev/null || echo "  No errors found"
+	@echo ""
+	@echo "Bandit (security):"
+	@grep -A3 "Total issues (by severity)" $(REPORT_DIR)/bandit.txt 2>/dev/null | grep -E "Low|Medium|High" || echo "  No issues"
+	@echo ""
+	@echo "pip-audit (deps):"
+	@cat $(REPORT_DIR)/pip-audit.txt | head -1
+	@echo ""
+	@echo "Vulture (dead code):"
+	@wc -l < $(REPORT_DIR)/vulture.txt | xargs -I {} echo "  {} items found"
+	@echo ""
+	@echo "Radon (complexity):"
+	@grep -E "^[0-9]+ blocks" $(REPORT_DIR)/radon-cc.txt || tail -2 $(REPORT_DIR)/radon-cc.txt
+	@echo ""
+	@echo "Pytest:"
+	@grep -E "passed|failed|error" $(REPORT_DIR)/pytest.txt | tail -1
+	@grep -E "^TOTAL|coverage" $(REPORT_DIR)/pytest.txt | tail -1 || true
+	@echo ""
+	@echo "==========================================="
+	@echo "Full reports saved to $(REPORT_DIR)/"
+	@echo "==========================================="
+
 # =============================================================================
 # Maintenance
 # =============================================================================
 
 clean:
 	find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
-	rm -rf .mypy_cache .ruff_cache .pytest_cache .wily htmlcov .coverage
+	rm -rf .mypy_cache .ruff_cache .pytest_cache .wily htmlcov .coverage $(REPORT_DIR)

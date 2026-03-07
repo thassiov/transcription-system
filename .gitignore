@@ -29,3 +29,19 @@ Thumbs.db
 # Transcription outputs (optional - uncomment if you don't want to track these)
 # *.transcribed
 # transcriptions/
+
+# Quality reports
+.reports/
+
+# Coverage
+htmlcov/
+.coverage
+coverage.xml
+
+# Testing
+.pytest_cache/
+
+# Tools
+.mypy_cache/
+.ruff_cache/
+.wily/
