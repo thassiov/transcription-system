@@ -207,10 +207,6 @@ await broker.download_source(file_id, audio_path)
 
 ### Stage: transcribing (0% → 100%)
 
-**This stage currently makes TWO calls to Speaches (see Known Issues).**
-
-#### First Call: Streaming Transcription (0% → 95%)
-
 ```python
 transcript = await speaches.transcribe_streaming(
     audio_path,
@@ -220,27 +216,15 @@ transcript = await speaches.transcribe_streaming(
 ```
 
 - Calls `/v1/audio/transcriptions` with `stream=true`
-- Receives Server-Sent Events (SSE) with progress:
+- Receives Server-Sent Events (SSE) with full segment data:
   ```
-  data: {"type": "transcript.progress", "segment_index": 1, "total_segments": 3}
-  data: {"type": "transcript.text.delta", "delta": " Hello"}
-  data: {"type": "transcript.text.done"}
+  data: {"type": "transcript.segment", "index": 1, "total": 3, "segment": {"id": 1, "start": 0.0, "end": 2.5, "text": "Hello", "words": [...]}}
+  data: {"type": "transcript.segment", "index": 2, "total": 3, "segment": {...}}
+  data: {"type": "transcript.done", "text": "Hello world", "language": "en", "duration": 5.0}
   ```
-- Progress: 0% → 31% → 63% → 95% (capped at 95%)
-
-#### Second Call: Full Transcription (95% → 100%)
-
-```python
-# Inside transcribe_streaming(), after streaming completes:
-return await self.transcribe(audio_path, language)
-```
-
-- Calls `/v1/audio/transcriptions` WITHOUT streaming
-- Returns full JSON with word-level timestamps
-- Word timestamps are REQUIRED for diarization alignment
-- Progress: 95% → 100%
-
-**Why two calls?** See "Known Issues" section below.
+- Progress: 0% → 33% → 66% → 100% (based on segment index/total)
+- Word timestamps included in each segment (required for diarization alignment)
+- Single call - no second sync call needed
 
 ### Stage: diarizing (0% → 100%)
 
@@ -334,32 +318,6 @@ Plain text with speaker labels:
 ---
 
 ## Known Issues
-
-### Issue: Double Transcription Call
-
-**Problem:** The worker makes two separate calls to Speaches for transcription:
-1. Streaming call - for progress updates
-2. Sync call - for word timestamps
-
-**Impact:**
-- ~2x transcription time
-- ~2x GPU usage
-- Inefficient
-
-**Why it happens:**
-- Streaming mode returns text incrementally but WITHOUT word-level timestamps
-- Diarization alignment REQUIRES word timestamps to merge speaker labels
-- So we call streaming for progress UX, then sync for actual data
-
-**Potential fixes:**
-1. **Upstream fix**: Modify Speaches to return word timestamps in streaming mode
-2. **Skip streaming**: Don't use streaming, estimate progress from audio duration
-3. **Conditional**: Only do streaming call if client is actively polling progress
-
-**Current mitigation:**
-- Progress caps at 95% during streaming
-- Shows 100% only after sync call completes
-- User sees progress stall at 95% (honest about the wait)
 
 ### Issue: VAD Failures on Some Audio
 
