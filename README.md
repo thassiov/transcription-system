@@ -121,11 +121,14 @@ CLI for batch processing local files.
 cd client
 pip install -e .
 
-# Scan and upload
-echo-client scan ~/meetings --upload
+# Submit files and wait for results (default)
+echo-client --data-dir ~/meetings --sync
 
-# Watch directory
-echo-client watch ~/meetings
+# Submit files and exit immediately
+echo-client --data-dir ~/meetings --submit-only
+
+# Watch directory for new files continuously
+echo-client --data-dir ~/meetings --watch
 ```
 
 ### Speaches
