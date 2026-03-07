@@ -415,16 +415,22 @@ class TestDatabaseState:
         response = http_client.post(f"{BROKER_URL}/upload", files=files)
         job_id = response.json()["job_id"]
 
-        # Check database
+        # Check database - jobs are in pgqueuer (queue) with metadata in job_metadata
         with db_connection.cursor() as cur:
             cur.execute(
-                "SELECT id, status, original_name FROM jobs WHERE id = %s",
+                """
+                SELECT pq.id, pq.status, f.original_name
+                FROM pgqueuer pq
+                JOIN job_metadata jm ON pq.id = jm.job_id
+                JOIN files f ON jm.file_id = f.id
+                WHERE pq.id = %s
+                """,
                 (job_id,),
             )
             row = cur.fetchone()
 
         assert row is not None
-        assert str(row[0]) == job_id
+        assert str(row[0]) == str(job_id)
         assert row[2] == "test-db.wav"
 
     @pytest.mark.timeout(60)
@@ -439,14 +445,22 @@ class TestDatabaseState:
 
         wait_for_job_completion(http_client, job_id)
 
-        # Check database
+        # Check database - completed jobs move to pgqueuer_log, metadata stays in job_metadata
         with db_connection.cursor() as cur:
             cur.execute(
-                "SELECT status, completed_at, processing_time_seconds FROM jobs WHERE id = %s",
+                """
+                SELECT pl.status, jm.completed_at, jm.processing_time_seconds
+                FROM pgqueuer_log pl
+                JOIN job_metadata jm ON pl.job_id = jm.job_id
+                WHERE pl.job_id = %s
+                ORDER BY pl.created DESC
+                LIMIT 1
+                """,
                 (job_id,),
             )
             row = cur.fetchone()
 
+        assert row is not None, "Job not found in pgqueuer_log"
         assert row[0] == "successful"
         assert row[1] is not None  # completed_at
         assert row[2] is not None  # processing_time_seconds
