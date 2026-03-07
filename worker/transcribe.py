@@ -8,7 +8,7 @@ from typing import Any
 
 from worker.broker_client import BrokerClient, BrokerClientError
 from worker.formatters import generate_srt, generate_txt, generate_vtt
-from worker.logging import get_logger
+from worker.log import get_logger
 from worker.progress import ProgressReporter
 from worker.speaches_client import (
     SpeachesClient,

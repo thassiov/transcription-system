@@ -19,7 +19,7 @@ from prometheus_client import generate_latest
 from worker import __version__
 from worker.broker_client import BrokerClient
 from worker.config import get_settings
-from worker.logging import configure_logging, get_logger
+from worker.log import configure_logging, get_logger
 from worker.metrics import (
     ERRORS_TOTAL,
     JOB_DURATION_SECONDS,

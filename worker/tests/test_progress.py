@@ -1,11 +1,24 @@
 """Tests for progress reporting."""
 
 import json
+import re
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from worker.progress import PROGRESS_CHANNEL, ProgressReporter
+
+
+def extract_payload_from_notify(call_args) -> dict:
+    """Extract JSON payload from NOTIFY SQL call args.
+    
+    The SQL is: NOTIFY channel, 'json_payload'
+    """
+    sql = call_args[0][0]
+    match = re.search(r"NOTIFY \w+, '(.+)'$", sql)
+    if not match:
+        raise ValueError(f"Could not extract payload from SQL: {sql}")
+    return json.loads(match.group(1))
 
 
 @pytest.fixture
@@ -47,11 +60,11 @@ class TestReport:
         mock_conn.execute.assert_called_once()
         call_args = mock_conn.execute.call_args
 
-        # Check SQL
+        # Check SQL contains NOTIFY
         assert f"NOTIFY {PROGRESS_CHANNEL}" in call_args[0][0]
 
-        # Check payload
-        payload = json.loads(call_args[0][1])
+        # Extract and check payload
+        payload = extract_payload_from_notify(call_args)
         assert payload["job_id"] == "test-job-123"
         assert payload["stage"] == "transcribing"
         assert payload["percent"] == 50
@@ -96,7 +109,7 @@ class TestReport:
         await reporter.report("downloading", 10)
 
         call_args = mock_conn.execute.call_args
-        payload = json.loads(call_args[0][1])
+        payload = extract_payload_from_notify(call_args)
         assert payload["message"] == ""
 
 
@@ -111,55 +124,41 @@ class TestStageHelpers:
         await reporter.downloading(50)
 
         call_args = mock_conn.execute.call_args
-        payload = json.loads(call_args[0][1])
+        payload = extract_payload_from_notify(call_args)
         assert payload["stage"] == "downloading"
         assert payload["percent"] == 50
 
     @pytest.mark.asyncio
-    async def test_transcribing_scales_percent(
+    async def test_transcribing_reports_percent(
         self, reporter: ProgressReporter, mock_conn: AsyncMock
     ) -> None:
-        """Test that transcribing maps 0-100% to 10-60%."""
-        # At 0%
-        await reporter.transcribing(0)
-        payload = json.loads(mock_conn.execute.call_args[0][1])
-        assert payload["percent"] == 10
-
-        # At 100%
-        mock_conn.execute.reset_mock()
-        reporter._last_percent = -1  # Reset to allow new report
-        await reporter.transcribing(100)
-        payload = json.loads(mock_conn.execute.call_args[0][1])
-        assert payload["percent"] == 60
+        """Test that transcribing reports the given percent."""
+        await reporter.transcribing(50)
+        payload = extract_payload_from_notify(mock_conn.execute.call_args)
+        assert payload["percent"] == 50
+        assert payload["stage"] == "transcribing"
 
     @pytest.mark.asyncio
-    async def test_diarizing_scales_percent(
+    async def test_diarizing_reports_percent(
         self, reporter: ProgressReporter, mock_conn: AsyncMock
     ) -> None:
-        """Test that diarizing maps 0-100% to 60-90%."""
-        # At 0%
-        await reporter.diarizing(0)
-        payload = json.loads(mock_conn.execute.call_args[0][1])
-        assert payload["percent"] == 60
-
-        # At 100%
-        mock_conn.execute.reset_mock()
-        reporter._last_percent = -1
-        await reporter.diarizing(100)
-        payload = json.loads(mock_conn.execute.call_args[0][1])
-        assert payload["percent"] == 90
+        """Test that diarizing reports the given percent."""
+        await reporter.diarizing(50)
+        payload = extract_payload_from_notify(mock_conn.execute.call_args)
+        assert payload["percent"] == 50
+        assert payload["stage"] == "diarizing"
 
     @pytest.mark.asyncio
     async def test_uploading(
         self, reporter: ProgressReporter, mock_conn: AsyncMock
     ) -> None:
         """Test uploading helper."""
-        await reporter.uploading()
+        await reporter.uploading(50)
 
         call_args = mock_conn.execute.call_args
-        payload = json.loads(call_args[0][1])
+        payload = extract_payload_from_notify(call_args)
         assert payload["stage"] == "uploading"
-        assert payload["percent"] == 95
+        assert payload["percent"] == 50
 
     @pytest.mark.asyncio
     async def test_complete(
@@ -169,7 +168,7 @@ class TestStageHelpers:
         await reporter.complete()
 
         call_args = mock_conn.execute.call_args
-        payload = json.loads(call_args[0][1])
+        payload = extract_payload_from_notify(call_args)
         assert payload["stage"] == "complete"
         assert payload["percent"] == 100
 
@@ -181,7 +180,7 @@ class TestStageHelpers:
         await reporter.failed("Transcription error")
 
         call_args = mock_conn.execute.call_args
-        payload = json.loads(call_args[0][1])
+        payload = extract_payload_from_notify(call_args)
         assert payload["stage"] == "failed"
         assert payload["percent"] == 0
         assert payload["message"] == "Transcription error"

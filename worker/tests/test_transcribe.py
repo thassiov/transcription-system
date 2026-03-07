@@ -24,7 +24,8 @@ def mock_broker() -> AsyncMock:
 def mock_speaches() -> AsyncMock:
     """Create mock Speaches client."""
     speaches = AsyncMock()
-    speaches.transcribe = AsyncMock(return_value={
+    # transcribe_streaming is used by process_job
+    speaches.transcribe_streaming = AsyncMock(return_value={
         "segments": [
             {"start": 0.0, "end": 5.0, "text": "Hello world"},
         ],
@@ -100,7 +101,7 @@ class TestProcessJob:
         mock_broker.upload_result.assert_called_once()
 
         # Check speaches interactions
-        mock_speaches.transcribe.assert_called_once()
+        mock_speaches.transcribe_streaming.assert_called_once()
         mock_speaches.diarize.assert_called_once()
 
         # Check result has expected fields
@@ -138,7 +139,7 @@ class TestProcessJob:
         mock_progress.diarizing.assert_not_called()
 
         # But transcription should complete
-        mock_speaches.transcribe.assert_called_once()
+        mock_speaches.transcribe_streaming.assert_called_once()
         mock_progress.complete.assert_called_once()
 
     @pytest.mark.asyncio
@@ -178,7 +179,7 @@ class TestProcessJob:
         options: dict,
     ) -> None:
         """Test handling transcription failure."""
-        mock_speaches.transcribe.side_effect = SpeachesError("Model error")
+        mock_speaches.transcribe_streaming.side_effect = SpeachesError("Model error")
 
         with pytest.raises(TranscriptionError, match="Transcription failed"):
             await process_job(
@@ -306,7 +307,7 @@ class TestProcessJob:
         options: dict,
     ) -> None:
         """Test that temp directory is cleaned up even on error."""
-        mock_speaches.transcribe.side_effect = SpeachesError("Error")
+        mock_speaches.transcribe_streaming.side_effect = SpeachesError("Error")
 
         with pytest.raises(TranscriptionError):
             await process_job(

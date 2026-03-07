@@ -161,8 +161,10 @@ class TestUploadResult:
 
             # Check all files were included
             call_args = mock_client.post.call_args
+            data = call_args[1]["data"]
             files = call_args[1]["files"]
-            assert "result" in files
+            # result is sent as form data, not a file
+            assert "result" in data
             assert "srt" in files
             assert "txt" in files
             assert "vtt" in files

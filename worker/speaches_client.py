@@ -12,7 +12,7 @@ import httpx
 # Progress callback can be sync or async
 ProgressCallback = Callable[[int, int, float], Union[None, Awaitable[None]]]
 
-from worker.logging import get_logger
+from worker.log import get_logger
 
 logger = get_logger(__name__)
 
