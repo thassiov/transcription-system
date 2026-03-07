@@ -1,8 +1,15 @@
-# Echo Worker Stack - gaming-pc deployment
+# Echo Worker Stack - Production (gaming-pc)
 #
 # Deploys two containers:
 # - echo-worker: Pulls jobs from PostgreSQL, orchestrates transcription
 # - speaches: Speech-to-text (Whisper) + speaker diarization (onnx-diarization)
+#
+# NOTE: Speaches port is NOT exposed to the network. Only the worker
+# container can access it via Docker network. This is intentional for
+# production security.
+#
+# For development/testing with worker running on portus, use:
+#   docker-compose.speaches-dev.yml (exposes port 8000)
 #
 # Deployed to gaming-pc at ~/echo/docker-compose.yml
 # Patches in ~/echo/patches/

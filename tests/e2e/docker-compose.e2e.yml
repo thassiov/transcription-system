@@ -1,11 +1,18 @@
-# Echo E2E Test Stack
+# Echo E2E Test Stack (Fully Mocked)
 # 
+# Self-contained test environment with mock Speaches.
+# No GPU required - all services run locally.
+#
 # Runs: broker, worker, mock-speaches, postgres
 #
 # Usage:
-#   docker compose -f tests/e2e/docker-compose.yml up -d --build
+#   cd /storage/dev/personal/echo
+#   docker compose -f tests/e2e/docker-compose.e2e.yml up -d --build
 #   pytest tests/e2e/test_echo_e2e.py -v
-#   docker compose -f tests/e2e/docker-compose.yml down -v
+#   docker compose -f tests/e2e/docker-compose.e2e.yml down -v
+#
+# See also:
+#   - deploy/docker/dev/ - Dev stacks for testing with real Speaches
 
 services:
   # PostgreSQL with PGQueuer schema

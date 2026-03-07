@@ -1,0 +1,101 @@
+# Local Development Stack (portus)
+#
+# Runs worker, broker, and postgres locally.
+# Use with docker-compose.speaches.yml on gaming-pc for GPU transcription.
+#
+# Architecture:
+#   portus (this compose)          gaming-pc (docker-compose.speaches.yml)
+#   ├── postgres :5433             └── speaches :8000 (GPU)
+#   ├── broker :8080
+#   └── worker :9090 ──────────────────► http://10.0.0.158:8000
+#
+# Usage:
+#   cd /storage/dev/personal/echo
+#   docker compose -f deploy/docker/dev/docker-compose.local.yml up -d --build
+#
+#   # Check status
+#   docker compose -f deploy/docker/dev/docker-compose.local.yml ps
+#   curl http://localhost:8080/health
+#
+# Environment:
+#   SPEACHES_HOST - IP of gaming-pc (default: 10.0.0.158)
+#
+# See also:
+#   - deploy/docker/dev/docker-compose.speaches.yml - Speaches on gaming-pc
+#   - deploy/docker/docker-compose.worker.yml - Production stack
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: echo-dev-postgres
+    environment:
+      POSTGRES_USER: echo
+      POSTGRES_PASSWORD: echo
+      POSTGRES_DB: echo
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ../../../tests/e2e/init-db.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U echo -d echo"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  broker:
+    build:
+      context: ../../..
+      dockerfile: tests/e2e/Dockerfile.broker
+    container_name: echo-dev-broker
+    environment:
+      ECHO_HOST: "0.0.0.0"
+      ECHO_PORT: "8080"
+      ECHO_DATABASE_URL: "postgresql://echo:echo@postgres:5432/echo"
+      ECHO_STORAGE_DIR: "/storage"
+      ECHO_LOG_FORMAT: "json"
+      ECHO_LOG_LEVEL: "DEBUG"
+    ports:
+      - "8080:8080"
+    volumes:
+      - broker-storage:/storage
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  worker:
+    build:
+      context: ../../..
+      dockerfile: tests/e2e/Dockerfile.worker
+    container_name: echo-dev-worker
+    environment:
+      ECHO_WORKER_BROKER_URL: "http://broker:8080"
+      ECHO_WORKER_SPEACHES_URL: "http://${SPEACHES_HOST:-10.0.0.158}:8000"
+      ECHO_WORKER_DATABASE_URL: "postgresql://echo:echo@postgres:5432/echo"
+      ECHO_WORKER_LOG_FORMAT: "json"
+      ECHO_WORKER_LOG_LEVEL: "DEBUG"
+      ECHO_WORKER_METRICS_PORT: "9090"
+    ports:
+      - "9090:9090"
+    volumes:
+      - worker-temp:/tmp/echo
+    depends_on:
+      postgres:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9090/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  postgres-data:
+  broker-storage:
+  worker-temp:

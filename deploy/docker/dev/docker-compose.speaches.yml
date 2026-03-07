@@ -1,0 +1,62 @@
+# Speaches Development Stack
+#
+# Runs Speaches on gaming-pc with port exposed for development/testing.
+# Use this when running worker locally on portus.
+#
+# Deploy to gaming-pc: ~/echo/docker-compose.speaches.yml
+#
+# Usage (from portus):
+#   # Sync files to gaming-pc
+#   scp deploy/docker/dev/docker-compose.speaches.yml 'thassio victor'@10.0.0.158:/tmp/
+#   scp worker/patches/*.sh 'thassio victor'@10.0.0.158:/tmp/
+#   ssh 'thassio victor'@10.0.0.158 'wsl -d Ubuntu -e bash -lc "
+#     mkdir -p ~/echo/patches &&
+#     cp /mnt/c/tmp/docker-compose.speaches.yml ~/echo/ &&
+#     cp /mnt/c/tmp/*.sh ~/echo/patches/"'
+#
+#   # Start Speaches
+#   ssh 'thassio victor'@10.0.0.158 'wsl -d Ubuntu -e bash -lc "
+#     cd ~/echo && docker compose -f docker-compose.speaches.yml up -d"'
+#
+#   # Apply patches and restart
+#   ssh 'thassio victor'@10.0.0.158 'wsl -d Ubuntu -e bash -lc "
+#     docker cp ~/echo/patches/speaches-vad-params.sh speaches:/tmp/ &&
+#     docker exec speaches bash /tmp/speaches-vad-params.sh &&
+#     docker restart speaches"'
+#
+#   # Verify from portus
+#   curl http://10.0.0.158:8000/health
+#
+# See also:
+#   - deploy/docker/docker-compose.worker.yml - Production (worker + speaches)
+#   - deploy/docker/dev/docker-compose.local.yml - Worker + broker + postgres for dev
+
+services:
+  speaches:
+    image: ghcr.io/speaches-ai/speaches:0.9.0-rc.3-cuda-12.4.1
+    container_name: speaches
+    ports:
+      - "8000:8000"  # Exposed for remote access from portus
+    environment:
+      - WHISPER__MODEL=Systran/faster-whisper-small
+      - WHISPER__DEVICE=cuda
+      - WHISPER__COMPUTE_TYPE=float16
+    volumes:
+      - hf_cache:/home/ubuntu/.cache/huggingface/hub
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+
+volumes:
+  hf_cache:

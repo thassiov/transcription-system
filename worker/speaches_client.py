@@ -147,22 +147,19 @@ class SpeachesClient:
     ) -> dict[str, Any]:
         """Transcribe audio with streaming progress updates.
 
-        Uses Speaches streaming endpoint with patched progress events.
-        The patch emits `transcript.progress` events containing segment_index,
-        total_segments, and segment_end for accurate progress tracking.
-
-        IMPORTANT: Streaming only returns text deltas, not word timestamps.
-        After streaming completes, we call the sync endpoint to get the full
-        result with timestamps needed for diarization.
+        Uses Speaches streaming endpoint with patched segment events.
+        The patch emits `transcript.segment` events containing full segment data
+        (id, start, end, text, words) for each processed segment, eliminating
+        the need for a second sync call.
 
         Args:
             audio_path: Path to audio file
             language: Language code or None for auto-detection
             progress_callback: Called with (segment_index, total_segments, segment_end)
-                              for each progress event
+                              for each segment event
 
         Returns:
-            Transcription result with segments and words (from sync call)
+            Transcription result with segments and words
 
         Raises:
             SpeachesError: If transcription fails
@@ -171,6 +168,12 @@ class SpeachesClient:
         log = logger.bind(audio_path=str(audio_path))
 
         log.info("Starting streaming transcription")
+
+        # Collect segments and metadata from stream
+        segments: list[dict[str, Any]] = []
+        full_text = ""
+        detected_language = "en"
+        duration = 0.0
 
         try:
             client = await self._get_client()
@@ -202,34 +205,64 @@ class SpeachesClient:
                         event_data = json.loads(line[6:])  # Strip "data: " prefix
                         event_type = event_data.get("type", "")
 
-                        if event_type == "transcript.progress":
-                            segment_idx = event_data.get("segment_index", 0)
-                            total_segments = event_data.get("total_segments", 0)
-                            segment_end = event_data.get("segment_end", 0.0)
+                        if event_type == "transcript.segment":
+                            # Full segment with timestamps and words
+                            segment = event_data.get("segment", {})
+                            segments.append(segment)
+
+                            segment_idx = event_data.get("index", 0)
+                            total_segments = event_data.get("total", 0)
+                            segment_end = segment.get("end", 0.0)
 
                             if progress_callback and total_segments > 0:
                                 # Support both sync and async callbacks
-                                result = progress_callback(segment_idx, total_segments, segment_end)
+                                result = progress_callback(
+                                    segment_idx, total_segments, segment_end
+                                )
                                 if result is not None:
                                     await result
 
                             log.debug(
-                                "Transcription progress",
+                                "Transcription segment",
                                 segment_index=segment_idx,
                                 total_segments=total_segments,
                                 segment_end=segment_end,
+                                text=segment.get("text", "")[:50],
                             )
 
-                        elif event_type == "transcript.text.done":
-                            log.info("Streaming transcription complete")
+                        elif event_type == "transcript.done":
+                            # Final metadata
+                            full_text = event_data.get("text", "")
+                            detected_language = event_data.get("language", "en")
+                            duration = event_data.get("duration", 0.0)
+                            log.info(
+                                "Streaming transcription complete",
+                                language=detected_language,
+                                duration=duration,
+                            )
 
                     except json.JSONDecodeError:
                         log.warning("Failed to parse SSE event", line=line)
 
-            # Streaming only gives text deltas - we need word timestamps for diarization.
-            # Call sync endpoint to get full structured result.
-            log.info("Fetching full transcription with timestamps")
-            return await self.transcribe(audio_path, language)
+            # Build final transcript from collected segments
+            words: list[dict[str, Any]] = []
+            for seg in segments:
+                words.extend(seg.get("words", []))
+
+            log.info(
+                "Transcription complete",
+                duration=duration,
+                segment_count=len(segments),
+                word_count=len(words),
+            )
+
+            return {
+                "text": full_text,
+                "segments": segments,
+                "words": words,
+                "language": detected_language,
+                "duration": duration,
+            }
 
         except httpx.HTTPStatusError as e:
             raise SpeachesError(f"Streaming transcription failed: {e.response.status_code}") from e

@@ -82,67 +82,66 @@ ssh -i ~/.ssh/id_rsa 'thassio victor'@gaming-pc.grid.local 'ipconfig | findstr I
 
 ## Starting the Environment
 
-### 1. Start Broker + PostgreSQL on portus
+### 1. Start Local Stack on portus
 
 ```bash
-cd /storage/dev/personal/echo/tests/e2e
-docker compose -f docker-compose.local-broker.yml up -d
+cd /storage/dev/personal/echo
+docker compose -f deploy/docker/dev/docker-compose.local.yml up -d --build
 ```
 
 This starts:
-- `echo-local-postgres` on port 5433
-- `echo-local-broker` on port 8080
+- `echo-dev-postgres` on port 5433
+- `echo-dev-broker` on port 8080
+- `echo-dev-worker` on port 9090 (connects to speaches on gaming-pc)
 
 Verify:
 ```bash
-docker ps
+docker compose -f deploy/docker/dev/docker-compose.local.yml ps
 curl http://localhost:8080/health
 ```
 
+**Note:** Worker will fail health checks until Speaches is running on gaming-pc.
+
 ### 2. Start Speaches on gaming-pc
 
-SSH to gaming-pc and start Speaches in WSL:
+First, sync the dev compose and patches to gaming-pc:
 
 ```bash
-ssh -i ~/.ssh/id_rsa 'thassio victor'@10.0.0.158 'wsl -d Ubuntu -e bash -lc "cd /home/thassiov/echo && docker compose up -d speaches"'
+cd /storage/dev/personal/echo
+
+# Sync compose file and patches to Windows
+scp deploy/docker/dev/docker-compose.speaches.yml 'thassio victor'@10.0.0.158:/tmp/
+scp worker/patches/*.sh 'thassio victor'@10.0.0.158:/tmp/
+
+# Copy from Windows to WSL
+ssh -i ~/.ssh/id_rsa 'thassio victor'@10.0.0.158 'wsl -d Ubuntu -e bash -lc "
+  mkdir -p ~/echo/patches &&
+  cp /mnt/c/tmp/docker-compose.speaches.yml ~/echo/ &&
+  cp /mnt/c/tmp/*.sh ~/echo/patches/"'
+```
+
+Start Speaches:
+
+```bash
+ssh -i ~/.ssh/id_rsa 'thassio victor'@10.0.0.158 \
+  'wsl -d Ubuntu -e bash -lc "cd ~/echo && docker compose -f docker-compose.speaches.yml up -d"'
+```
+
+Apply patches and restart:
+
+```bash
+ssh -i ~/.ssh/id_rsa 'thassio victor'@10.0.0.158 'wsl -d Ubuntu -e bash -lc "
+  docker cp ~/echo/patches/speaches-vad-params.sh speaches:/tmp/ &&
+  docker exec speaches bash /tmp/speaches-vad-params.sh &&
+  docker restart speaches"'
 ```
 
 Verify Speaches is running:
 ```bash
-ssh -i ~/.ssh/id_rsa 'thassio victor'@10.0.0.158 'wsl -d Ubuntu -e bash -lc "docker ps"'
+ssh -i ~/.ssh/id_rsa 'thassio victor'@10.0.0.158 'wsl -d Ubuntu -e bash -lc "docker ps --filter name=speaches"'
 ```
 
-**Important:** Speaches runs inside WSL2's Docker, which has its own network. To expose port 8000 to the Windows host (and thus the network), we need port forwarding.
-
-### 3. Configure Windows Port Forwarding
-
-WSL2 Docker binds to WSL's internal network, not the Windows host. We need `netsh` port forwarding:
-
-```bash
-# Get WSL IP
-ssh -i ~/.ssh/id_rsa 'thassio victor'@10.0.0.158 'wsl -d Ubuntu -e hostname -I'
-# Returns something like: 172.17.249.18
-
-# Add port forward (run once, persists across reboots)
-ssh -i ~/.ssh/id_rsa 'thassio victor'@10.0.0.158 'powershell -Command "Start-Process netsh -ArgumentList \"interface portproxy add v4tov4 listenport=8000 listenaddress=0.0.0.0 connectport=8000 connectaddress=172.17.249.18\" -Verb RunAs -Wait"'
-
-# Add firewall rule (run once)
-ssh -i ~/.ssh/id_rsa 'thassio victor'@10.0.0.158 'powershell -Command "New-NetFirewallRule -DisplayName \"Speaches 8000\" -Direction Inbound -Protocol TCP -LocalPort 8000 -Action Allow"'
-
-# Verify port forwarding
-ssh -i ~/.ssh/id_rsa 'thassio victor'@10.0.0.158 'netsh interface portproxy show all'
-```
-
-**Note:** If WSL IP changes (after WSL restart), you need to update the port forward:
-```bash
-# Delete old rule
-netsh interface portproxy delete v4tov4 listenport=8000 listenaddress=0.0.0.0
-
-# Add new rule with current WSL IP
-netsh interface portproxy add v4tov4 listenport=8000 listenaddress=0.0.0.0 connectport=8000 connectaddress=<NEW_WSL_IP>
-```
-
-### 4. Verify Speaches is Reachable
+### 3. Verify Speaches is Reachable
 
 From portus:
 ```bash
@@ -183,119 +182,48 @@ tail -f /tmp/worker.log
 
 ## Docker Compose Files
 
-### tests/e2e/docker-compose.local-broker.yml
+### File Organization
 
-```yaml
-version: "3.8"
+```
+deploy/docker/
+├── docker-compose.worker.yml      # Production: worker + speaches (gaming-pc)
+└── dev/
+    ├── docker-compose.local.yml    # Dev: worker + broker + postgres (portus)
+    └── docker-compose.speaches.yml # Dev: speaches only (gaming-pc)
 
-services:
-  postgres:
-    image: postgres:16-alpine
-    container_name: echo-local-postgres
-    environment:
-      POSTGRES_USER: echo
-      POSTGRES_PASSWORD: echo
-      POSTGRES_DB: echo
-    ports:
-      - "5433:5432"  # Non-standard port to avoid conflicts
-    volumes:
-      - echo-postgres-data:/var/lib/postgresql/data
-      - ../../broker/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U echo"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
-
-  broker:
-    build:
-      context: ../..
-      dockerfile: broker/Dockerfile
-    container_name: echo-local-broker
-    environment:
-      ECHO_BROKER_DATABASE_URL: postgresql://echo:echo@postgres:5432/echo
-      ECHO_BROKER_STORAGE_PATH: /storage
-      ECHO_BROKER_LOG_LEVEL: DEBUG
-    ports:
-      - "8080:8080"
-    volumes:
-      - echo-storage:/storage
-    depends_on:
-      postgres:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-
-volumes:
-  echo-postgres-data:
-  echo-storage:
+tests/e2e/
+└── docker-compose.e2e.yml         # E2E tests: all mocked, self-contained
 ```
 
-### gaming-pc: /home/thassiov/echo/docker-compose.yml
-
-```yaml
-version: "3.8"
-
-services:
-  speaches:
-    image: ghcr.io/speaches-ai/speaches:0.9.0-rc.3-cuda-12.4.1
-    container_name: speaches
-    runtime: nvidia
-    environment:
-      - NVIDIA_VISIBLE_DEVICES=all
-    ports:
-      - "8000:8000"
-    volumes:
-      - worker_hf_cache:/home/ubuntu/.cache/huggingface/hub
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-
-volumes:
-  worker_hf_cache:
-    external: true  # Pre-populated with models
-```
-
-### gaming-pc: /home/thassiov/echo/docker-compose.override.yml
-
-```yaml
-# Override for testing - disable echo-worker, expose speaches
-services:
-  echo-worker:
-    profiles:
-      - disabled  # Don't start worker (running on portus instead)
-
-  speaches:
-    ports:
-      - "8000:8000"
-    volumes:
-      - worker_hf_cache:/home/ubuntu/.cache/huggingface/hub
-```
+| Compose | Deploy To | Services | Purpose |
+|---------|-----------|----------|---------|
+| `docker-compose.worker.yml` | gaming-pc | worker, speaches | Production, speaches internal |
+| `dev/docker-compose.local.yml` | portus | worker, broker, postgres | Dev local stack |
+| `dev/docker-compose.speaches.yml` | gaming-pc | speaches | Dev, port 8000 exposed |
+| `docker-compose.e2e.yml` | portus | all + mocks | E2E tests, self-contained |
 
 ---
 
 ## Testing
 
-### Run E2E Tests
+### Run E2E Tests (Mocked, No GPU)
+
+```bash
+cd /storage/dev/personal/echo
+docker compose -f tests/e2e/docker-compose.e2e.yml up -d --build
+pytest tests/e2e/test_echo_e2e.py -v
+docker compose -f tests/e2e/docker-compose.e2e.yml down -v
+```
+
+### Run Integration Tests (Real Speaches)
+
+With the dev setup running (broker on portus, speaches on gaming-pc):
 
 ```bash
 cd /storage/dev/personal/echo
 source .venv/bin/activate
 
 ECHO_BROKER_URL="http://localhost:8080" \
-ECHO_WORKER_METRICS_URL="http://localhost:9090" \
 ECHO_SPEACHES_URL="http://10.0.0.158:8000" \
 ECHO_POSTGRES_DSN="postgresql://echo:echo@localhost:5433/echo" \
 pytest tests/e2e/test_echo_e2e.py -v
@@ -429,18 +357,15 @@ The audio file doesn't have detectable speech. Try a different file with clear s
 ### Stop everything on portus
 
 ```bash
-# Stop worker
-pkill -f "worker.main"
-
-# Stop Docker containers
-cd /storage/dev/personal/echo/tests/e2e
-docker compose -f docker-compose.local-broker.yml down
+cd /storage/dev/personal/echo
+docker compose -f deploy/docker/dev/docker-compose.local.yml down
 ```
 
 ### Stop Speaches on gaming-pc
 
 ```bash
-ssh -i ~/.ssh/id_rsa 'thassio victor'@10.0.0.158 'wsl -d Ubuntu -e bash -lc "cd /home/thassiov/echo && docker compose down"'
+ssh -i ~/.ssh/id_rsa 'thassio victor'@10.0.0.158 \
+  'wsl -d Ubuntu -e bash -lc "cd ~/echo && docker compose -f docker-compose.speaches.yml down"'
 ```
 
 ### Clean database (keep containers)
@@ -459,6 +384,6 @@ EOF
 ### Full reset (destroy volumes)
 
 ```bash
-cd /storage/dev/personal/echo/tests/e2e
-docker compose -f docker-compose.local-broker.yml down -v
+cd /storage/dev/personal/echo
+docker compose -f deploy/docker/dev/docker-compose.local.yml down -v
 ```
