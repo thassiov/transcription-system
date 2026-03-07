@@ -30,9 +30,9 @@ help:
 	@echo "  Security & Quality:"
 	@echo "    security      Run bandit security scanner"
 	@echo "    audit         Run pip-audit for dependency vulnerabilities"
-	@echo "    deadcode      Run vulture to find unused code"
-	@echo "    complexity    Show wily complexity report"
-	@echo "    wily-build    Build wily complexity database"
+	@echo "    deadcode      Run vulture to find unused code (excludes tests)"
+	@echo "    complexity    Show radon complexity report (excludes tests)"
+	@echo "    complexity-full  Show radon complexity report (all files)"
 	@echo ""
 	@echo "  Combined:"
 	@echo "    check-all     Run all checks (lint, typecheck, security, test)"
@@ -83,24 +83,29 @@ audit:
 	pip-audit
 
 deadcode:
-	$(VULTURE) $(SRC_DIRS) --min-confidence 80
+	$(VULTURE) $(SRC_DIRS) --min-confidence 80 --exclude "*/tests/*"
 
 complexity:
-	@if [ -d ".wily" ]; then \
-		$(WILY) report broker/; \
-		$(WILY) report worker/; \
-		$(WILY) report client/; \
-	else \
-		echo "Wily cache not found. Run 'make wily-build' first."; \
-	fi
+	@echo "=== Cyclomatic Complexity (excluding tests) ==="
+	@radon cc $(SRC_DIRS) -a -s --exclude "*/tests/*"
+	@echo ""
+	@echo "=== Maintainability Index (excluding tests) ==="
+	@radon mi $(SRC_DIRS) -s --exclude "*/tests/*" | grep -v "^$$"
+
+complexity-full:
+	@echo "=== Cyclomatic Complexity (all files) ==="
+	@radon cc $(SRC_DIRS) -a -s
+	@echo ""
+	@echo "=== Maintainability Index (all files) ==="
+	@radon mi $(SRC_DIRS) -s | grep -v "^$$"
 
 wily-build:
 	$(WILY) build $(SRC_DIRS)
 
-wily-graph:
-	@echo "Usage: wily graph <file> <metric>"
-	@echo "Metrics: maintainability_index, cyclomatic_complexity, halstead.difficulty"
-	@echo "Example: wily graph broker/routes/upload.py maintainability_index"
+wily-rank:
+	@$(WILY) rank . maintainability.mi --desc --limit 20
+	@echo ""
+	@$(WILY) rank . cyclomatic.complexity --desc --limit 20
 
 # =============================================================================
 # Combined Checks
