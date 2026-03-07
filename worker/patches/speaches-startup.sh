@@ -119,6 +119,11 @@ if [ -f /patches/speaches-diarization-progress.sh ]; then
     bash /patches/speaches-diarization-progress.sh
 fi
 
+if [ -f /patches/speaches-diarization-streaming.sh ]; then
+    log "Applying: diarization streaming progress"
+    bash /patches/speaches-diarization-streaming.sh
+fi
+
 log "--- Starting Server ---"
 
 # Start speaches (output to log and stdout)

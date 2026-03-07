@@ -107,15 +107,30 @@ async def process_job(
 
         # 3. Diarize if requested
         if diarize:
-            await progress.diarizing(0)
+            async def on_diarization_progress(phase: str, status: str, percent: int) -> None:
+                """Report diarization phase progress."""
+                phase_names = {
+                    "segmentation": "Analyzing speech patterns",
+                    "embedding": "Extracting speaker features",
+                    "clustering": "Identifying speakers",
+                    "reconstruction": "Building speaker timeline",
+                }
+                message = phase_names.get(phase, f"Diarizing: {phase}")
+                if status == "complete":
+                    message = f"{message} (done)"
+                await progress.diarizing(percent, message)
+
             try:
-                speaker_segments = await speaches.diarize(audio_path)
+                speaker_segments = await speaches.diarize(
+                    audio_path,
+                    progress_callback=on_diarization_progress,
+                )
                 transcript = merge_transcript_with_speakers(transcript, speaker_segments)
             except SpeachesError as e:
                 # Diarization failure is non-fatal - continue without speakers
                 log.warning("Diarization failed, continuing without speakers", error=str(e))
                 transcript["speakers"] = []
-            await progress.diarizing(100)
+            await progress.diarizing(100, "Speaker identification complete")
 
         # 4. Generate output formats
         outputs: dict[str, str | None] = {

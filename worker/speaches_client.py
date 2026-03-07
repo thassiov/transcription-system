@@ -10,7 +10,14 @@ from typing import Any, Callable, Union
 import httpx
 
 # Progress callback can be sync or async
+# For transcription: (segment_index, total_segments, segment_end_time)
 ProgressCallback = Callable[[int, int, float], Union[None, Awaitable[None]]]
+
+# For diarization: (phase_name, status, percent)
+# phase_name: "segmentation", "embedding", "clustering", "reconstruction"
+# status: "start" or "complete"
+# percent: 0-100
+DiarizationProgressCallback = Callable[[str, str, int], Union[None, Awaitable[None]]]
 
 from worker.log import get_logger
 
@@ -327,11 +334,19 @@ class SpeachesClient:
         except httpx.RequestError as e:
             raise SpeachesError(f"Connection error: {e}") from e
 
-    async def diarize(self, audio_path: Path) -> list[dict[str, Any]]:
-        """Run speaker diarization on audio.
+    async def diarize(
+        self,
+        audio_path: Path,
+        progress_callback: DiarizationProgressCallback | None = None,
+    ) -> list[dict[str, Any]]:
+        """Run speaker diarization on audio with streaming progress.
 
         Args:
             audio_path: Path to audio file
+            progress_callback: Called with (phase, status, percent) for each phase
+                             phase: "segmentation", "embedding", "clustering", "reconstruction"
+                             status: "start" or "complete"
+                             percent: 0-100 overall progress
 
         Returns:
             List of speaker segments with start, end, and speaker fields
@@ -349,13 +364,23 @@ class SpeachesClient:
 
             with open(audio_path, "rb") as f:
                 files = {"file": (audio_path.name, f, "audio/wav")}
-                data = {"response_format": "json"}
+                # Enable streaming if we have a progress callback
+                data = {
+                    "response_format": "json",
+                    "stream": "true" if progress_callback else "false",
+                }
 
-                response = await client.post(url, files=files, data=data)
-                response.raise_for_status()
-
-            result = response.json()
-            segments = result.get("segments", [])
+                if progress_callback:
+                    # Streaming mode - parse SSE events
+                    segments = await self._diarize_streaming(
+                        client, url, files, data, progress_callback, log
+                    )
+                else:
+                    # Non-streaming mode - simple POST
+                    response = await client.post(url, files=files, data=data)
+                    response.raise_for_status()
+                    result = response.json()
+                    segments = result.get("segments", [])
 
             log.info("Diarization complete", segment_count=len(segments))
 
@@ -365,6 +390,61 @@ class SpeachesClient:
             raise SpeachesError(f"Diarization failed: {e.response.status_code}") from e
         except httpx.RequestError as e:
             raise SpeachesError(f"Connection error: {e}") from e
+
+    async def _diarize_streaming(
+        self,
+        client: httpx.AsyncClient,
+        url: str,
+        files: dict,
+        data: dict,
+        progress_callback: DiarizationProgressCallback,
+        log: Any,
+    ) -> list[dict[str, Any]]:
+        """Handle streaming diarization with SSE events."""
+        segments: list[dict[str, Any]] = []
+
+        async with client.stream("POST", url, files=files, data=data) as response:
+            response.raise_for_status()
+
+            async for line in response.aiter_lines():
+                line = line.strip()
+                if not line or not line.startswith("data: "):
+                    continue
+
+                try:
+                    event_data = json.loads(line[6:])  # Skip "data: " prefix
+                    event_type = event_data.get("type", "")
+
+                    if event_type == "diarization.phase":
+                        phase = event_data.get("phase", "")
+                        status = event_data.get("status", "")
+                        percent = event_data.get("percent", 0)
+
+                        log.debug(
+                            "Diarization phase",
+                            phase=phase,
+                            status=status,
+                            percent=percent,
+                        )
+
+                        # Call progress callback
+                        result = progress_callback(phase, status, percent)
+                        if result is not None:
+                            await result
+
+                    elif event_type == "diarization.done":
+                        segments = event_data.get("segments", [])
+                        duration = event_data.get("duration", 0)
+                        log.info(
+                            "Diarization streaming complete",
+                            duration=duration,
+                            segment_count=len(segments),
+                        )
+
+                except json.JSONDecodeError:
+                    log.warning("Failed to parse diarization SSE event", line=line)
+
+        return segments
 
     async def close(self) -> None:
         """Close the HTTP client."""

@@ -82,16 +82,19 @@ class ProgressReporter:
             message or f"Transcribing: {percent}%",
         )
 
-    async def diarizing(self, percent: int = 0) -> None:
+    async def diarizing(self, percent: int = 0, message: str | None = None) -> None:
         """Report diarization progress (0-100% for this stage).
 
-        Note: Speaches diarization is synchronous and doesn't support
-        streaming progress. We report 0% at start and 100% at end.
+        With streaming diarization, progress is reported per phase:
+        - segmentation (0-10%): Analyzing speech patterns
+        - embedding (10-90%): Extracting speaker features
+        - clustering (90-95%): Identifying speakers
+        - reconstruction (95-100%): Building speaker timeline
         """
         await self.report(
             "diarizing",
             percent,
-            "Identifying speakers",
+            message or "Identifying speakers",
         )
 
     async def uploading(self, percent: int = 0) -> None:
