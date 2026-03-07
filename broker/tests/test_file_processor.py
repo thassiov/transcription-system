@@ -199,9 +199,8 @@ class TestProcessMethod:
 
         with patch.object(
             processor, "_extract_audio", side_effect=Exception("ffmpeg failed")
-        ):
-            with pytest.raises(FileProcessingError, match="Failed to process"):
-                await processor.process(file_id, content, "test.wav")
+        ), pytest.raises(FileProcessingError, match="Failed to process"):
+            await processor.process(file_id, content, "test.wav")
 
         mock_storage.delete_file.assert_called_once_with(file_id)
 
@@ -435,4 +434,3 @@ class TestFileProcessorIntegration:
         """Test processing a real audio file with ffmpeg."""
         # This test would use actual ffmpeg
         # Skipped in unit tests, run with pytest -m integration
-        pass

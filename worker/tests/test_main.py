@@ -5,7 +5,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiohttp import web
-from aiohttp.test_utils import AioHTTPTestCase
 
 from worker.main import health_handler, metrics_handler
 
@@ -162,7 +161,6 @@ class TestTranscribeEntrypoint:
 
             # We need to invoke the entrypoint directly
             # Create a simplified version of what create_worker does
-            from worker.main import create_worker
 
             # Create mock connection for PGQueuer
             pgq_conn = AsyncMock()
@@ -217,9 +215,7 @@ class TestStartMetricsServer:
     @pytest.mark.asyncio
     async def test_serves_metrics_endpoint(self):
         """Test that /metrics endpoint is accessible."""
-        from aiohttp.test_utils import TestClient, TestServer
 
-        from worker.main import start_metrics_server
 
         # Can't easily test with TestClient without more setup
         # The integration test would verify this end-to-end

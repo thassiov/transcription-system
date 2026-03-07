@@ -126,10 +126,11 @@ async def create_worker(conn: asyncpg.Connection, db_url: str) -> PgQueuer:
 
         # Parse payload
         try:
-            payload = json.loads(
-                job.payload.decode() if isinstance(job.payload, bytes) else job.payload
-            )
-        except (json.JSONDecodeError, AttributeError) as e:
+            if job.payload is None:
+                raise ValueError("Job payload is None")
+            payload_str = job.payload.decode() if isinstance(job.payload, bytes) else job.payload
+            payload = json.loads(payload_str)
+        except (json.JSONDecodeError, AttributeError, ValueError) as e:
             log.error("Invalid job payload", error=str(e))
             JOBS_PROCESSED_TOTAL.labels(status="failed").inc()
             ERRORS_TOTAL.labels(error_type="payload").inc()

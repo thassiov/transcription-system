@@ -3,7 +3,7 @@
 import json
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 
@@ -13,9 +13,7 @@ from broker.models import (
     JobProgress,
     JobStage,
     JobStatus,
-    OutputFormat,
     QueueStats,
-    UploadOptions,
 )
 from broker.services.job_service import JobNotFoundError, JobService, get_job_service
 

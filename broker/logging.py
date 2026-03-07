@@ -81,4 +81,4 @@ def get_logger(name: str | None = None, **initial_context: Any) -> structlog.std
     logger = structlog.get_logger(name)
     if initial_context:
         logger = logger.bind(**initial_context)
-    return logger  # type: ignore[return-value]
+    return logger  # type: ignore[no-any-return]

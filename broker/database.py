@@ -16,11 +16,11 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 
-# Global connection pool (type: asyncpg.Pool)
-_pool: asyncpg.Pool | None = None  # type: ignore[type-arg]
+# Global connection pool
+_pool: asyncpg.Pool[asyncpg.Record] | None = None
 
 
-async def init_pool() -> asyncpg.Pool:  # type: ignore[type-arg]
+async def init_pool() -> asyncpg.Pool[asyncpg.Record]:
     """Initialize the database connection pool.
 
     Call this once at application startup.
@@ -50,7 +50,7 @@ async def init_pool() -> asyncpg.Pool:  # type: ignore[type-arg]
     return _pool
 
 
-async def _init_connection(conn: asyncpg.Connection) -> None:  # type: ignore[type-arg]
+async def _init_connection(conn: asyncpg.Connection[asyncpg.Record]) -> None:
     """Initialize each connection with custom type codecs."""
     # asyncpg handles UUID natively, but we can add custom codecs here if needed
     await conn.set_type_codec(
@@ -74,7 +74,7 @@ async def close_pool() -> None:
         logger.info("Database pool closed")
 
 
-def get_pool() -> asyncpg.Pool:  # type: ignore[type-arg]
+def get_pool() -> asyncpg.Pool[asyncpg.Record]:
     """Get the database connection pool.
 
     Raises:
@@ -86,7 +86,7 @@ def get_pool() -> asyncpg.Pool:  # type: ignore[type-arg]
 
 
 @asynccontextmanager
-async def get_connection() -> AsyncIterator[asyncpg.Connection]:  # type: ignore[type-arg]
+async def get_connection() -> AsyncIterator[asyncpg.pool.PoolConnectionProxy[asyncpg.Record]]:
     """Get a database connection from the pool.
 
     Usage:
@@ -99,7 +99,7 @@ async def get_connection() -> AsyncIterator[asyncpg.Connection]:  # type: ignore
 
 
 @asynccontextmanager
-async def get_transaction() -> AsyncIterator[asyncpg.Connection]:  # type: ignore[type-arg]
+async def get_transaction() -> AsyncIterator[asyncpg.pool.PoolConnectionProxy[asyncpg.Record]]:
     """Get a database connection with an active transaction.
 
     Usage:

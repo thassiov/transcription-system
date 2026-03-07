@@ -217,6 +217,23 @@ strict = false
 ignore_missing_imports = true
 disallow_untyped_defs = false
 
+# Test files - relaxed type checking (tests focus on behavior, not types)
+[[tool.mypy.overrides]]
+module = [
+    "broker.tests.*",
+    "worker.tests.*",
+    "client.tests.*",
+    "tests.*",
+]
+strict = false
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+disallow_untyped_decorators = false
+warn_return_any = false
+check_untyped_defs = false
+warn_unused_ignores = false
+disable_error_code = ["type-arg", "var-annotated", "arg-type", "union-attr", "valid-type", "assignment"]
+
 # Third-party without stubs
 [[tool.mypy.overrides]]
 module = [

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from pgqueuer import AsyncpgDriver, Queries
 
@@ -96,14 +96,15 @@ class JobService:
                 "output_formats": [fmt.value for fmt in options.output_formats],
             }
 
-            driver = AsyncpgDriver(conn)
+            # Note: PoolConnectionProxy implements Connection interface but stubs don't reflect this
+            driver = AsyncpgDriver(conn)  # type: ignore[arg-type]
             queries = Queries(driver)
             job_ids = await queries.enqueue(
                 entrypoint="transcribe",
                 payload=json.dumps(payload).encode(),
                 priority=options.priority,
             )
-            pgq_job_id = job_ids[0]  # Get the integer job ID
+            pgq_job_id = cast("int", job_ids[0])  # Get the integer job ID
 
             log = log.bind(job_id=pgq_job_id)
 
@@ -645,10 +646,11 @@ class JobService:
         Returns:
             Job ID (integer) or None if not found
         """
-        return await fetch_val(
+        result = await fetch_val(
             "SELECT job_id FROM job_metadata WHERE file_id = $1",
             file_id,
         )
+        return cast("int | None", result)
 
 
 # Global instance

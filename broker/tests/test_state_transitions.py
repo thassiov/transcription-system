@@ -60,7 +60,7 @@ class TestCancelTransitions:
         assert result == JobStatus.CANCELED
 
         # Verify pgqueuer status was updated
-        update_calls = [c for c in mock_conn.execute.call_args_list 
+        update_calls = [c for c in mock_conn.execute.call_args_list
                        if "UPDATE pgqueuer" in c[0][0]]
         assert len(update_calls) == 1
         assert "canceled" in str(update_calls[0])
@@ -126,7 +126,7 @@ class TestCancelTransitions:
             await service.cancel_job(123)
 
         # Verify job_progress was updated
-        progress_calls = [c for c in mock_conn.execute.call_args_list 
+        progress_calls = [c for c in mock_conn.execute.call_args_list
                          if "UPDATE job_progress" in c[0][0]]
         assert len(progress_calls) == 1
         # Check stage is set to failed
@@ -165,7 +165,7 @@ class TestCompletionTransitions:
             await service.mark_completed(123, result, 5.5)
 
         # Verify metadata update includes completion timestamp
-        metadata_calls = [c for c in mock_conn.execute.call_args_list 
+        metadata_calls = [c for c in mock_conn.execute.call_args_list
                          if "UPDATE job_metadata" in c[0][0]]
         assert len(metadata_calls) == 1
         assert "completed_at" in metadata_calls[0][0][0]
@@ -189,7 +189,7 @@ class TestCompletionTransitions:
             await service.mark_completed(123, result, 2.0)
 
         # Verify results insert
-        results_calls = [c for c in mock_conn.execute.call_args_list 
+        results_calls = [c for c in mock_conn.execute.call_args_list
                         if "INSERT INTO job_results" in c[0][0]]
         assert len(results_calls) == 1
 
@@ -205,7 +205,7 @@ class TestCompletionTransitions:
             await service.mark_completed(123, result, 1.0)
 
         # Verify progress is set to complete with 100%
-        progress_calls = [c for c in mock_conn.execute.call_args_list 
+        progress_calls = [c for c in mock_conn.execute.call_args_list
                          if "UPDATE job_progress" in c[0][0]]
         assert len(progress_calls) == 1
         call_sql = progress_calls[0][0][0]
@@ -239,7 +239,7 @@ class TestFailureTransitions:
             await service.mark_failed(123, "Transcription failed: timeout")
 
         # Verify error stored in metadata
-        metadata_calls = [c for c in mock_conn.execute.call_args_list 
+        metadata_calls = [c for c in mock_conn.execute.call_args_list
                          if "UPDATE job_metadata" in c[0][0]]
         assert len(metadata_calls) == 1
         assert "error_message" in metadata_calls[0][0][0]
@@ -254,7 +254,7 @@ class TestFailureTransitions:
             await service.mark_failed(123, "Error occurred")
 
         # Verify progress is set to failed
-        progress_calls = [c for c in mock_conn.execute.call_args_list 
+        progress_calls = [c for c in mock_conn.execute.call_args_list
                          if "UPDATE job_progress" in c[0][0]]
         assert len(progress_calls) == 1
         assert JobStage.FAILED.value in str(progress_calls[0])

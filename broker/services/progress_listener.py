@@ -4,15 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import TYPE_CHECKING
 
 import asyncpg
 
 from broker.config import get_settings
 from broker.logging import get_logger
-
-if TYPE_CHECKING:
-    from asyncpg import Connection
 
 logger = get_logger(__name__)
 
@@ -30,9 +26,9 @@ class ProgressListener:
     """
 
     def __init__(self) -> None:
-        self._conn: Connection | None = None  # type: ignore[type-arg]
+        self._conn: asyncpg.Connection[asyncpg.Record] | None = None
         self._running = False
-        self._task: asyncio.Task | None = None  # type: ignore[type-arg]
+        self._task: asyncio.Task[None] | None = None
         self._write_lock = asyncio.Lock()  # Serialize DB writes
 
     async def start(self) -> None:
@@ -50,7 +46,8 @@ class ProgressListener:
         self._running = True
 
         # Subscribe to channel
-        await self._conn.add_listener(PROGRESS_CHANNEL, self._handle_notification)
+        # Note: asyncpg-stubs uses broader types than our specific implementation
+        await self._conn.add_listener(PROGRESS_CHANNEL, self._handle_notification)  # type: ignore[arg-type]
 
         logger.info("Progress listener started")
 
@@ -62,7 +59,7 @@ class ProgressListener:
         self._running = False
 
         if self._conn:
-            await self._conn.remove_listener(PROGRESS_CHANNEL, self._handle_notification)
+            await self._conn.remove_listener(PROGRESS_CHANNEL, self._handle_notification)  # type: ignore[arg-type]
             await self._conn.close()
             self._conn = None
 
@@ -70,7 +67,7 @@ class ProgressListener:
 
     def _handle_notification(
         self,
-        connection: Connection,  # type: ignore[type-arg]
+        connection: asyncpg.Connection[asyncpg.Record],
         pid: int,
         channel: str,
         payload: str,

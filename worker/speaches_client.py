@@ -384,7 +384,7 @@ class SpeachesClient:
 
             log.info("Diarization complete", segment_count=len(segments))
 
-            return segments  # type: ignore[no-any-return]
+            return segments
 
         except httpx.HTTPStatusError as e:
             raise SpeachesError(f"Diarization failed: {e.response.status_code}") from e
@@ -395,8 +395,8 @@ class SpeachesClient:
         self,
         client: httpx.AsyncClient,
         url: str,
-        files: dict,
-        data: dict,
+        files: dict[str, Any],
+        data: dict[str, Any],
         progress_callback: DiarizationProgressCallback,
         log: Any,
     ) -> list[dict[str, Any]]:

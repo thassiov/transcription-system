@@ -1,6 +1,5 @@
 """Tests for progress listener service."""
 
-import asyncio
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
 

@@ -23,7 +23,7 @@ class ProgressReporter:
     job_progress table + broadcasts to SSE clients.
     """
 
-    def __init__(self, conn: asyncpg.Connection, job_id: str) -> None:  # type: ignore[type-arg]
+    def __init__(self, conn: asyncpg.Connection[asyncpg.Record], job_id: str) -> None:
         self.conn = conn
         self.job_id = job_id
         self._last_percent = -1
