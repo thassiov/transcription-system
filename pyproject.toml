@@ -147,30 +147,41 @@ ignore = [
     "B008",     # function call in default argument - common in FastAPI
     "ASYNC240", # pathlib in async - we use asyncio not trio, file ops are quick
     "PLC0415",  # import outside top level - intentional for lazy loading/circular imports
+    "S608",     # SQL injection - false positive, we use parameterized queries with $N
 ]
 
 [tool.ruff.lint.per-file-ignores]
 # Test files - relaxed rules
 "tests/**" = [
     "S101",     # assert usage
+    "S108",     # /tmp paths in tests are fine
     "ARG",      # unused arguments (fixtures)
     "PLR2004",  # magic values
     "ANN",      # type annotations
+    "SIM117",   # nested with statements (test readability)
+    "F841",     # unused variables in tests (assertions)
 ]
 "**/tests/**" = [
     "S101",     # assert usage
+    "S108",     # /tmp paths in tests are fine
     "ARG",      # unused arguments (fixtures)
     "PLR2004",  # magic values
     "ANN",      # type annotations
+    "SIM117",   # nested with statements (test readability)
+    "F841",     # unused variables in tests (assertions)
 ]
 "test_*.py" = [
     "S101",     # assert usage
+    "S108",     # /tmp paths in tests are fine
     "ARG",      # unused arguments (fixtures)
     "PLR2004",  # magic values
     "ANN",      # type annotations
+    "SIM117",   # nested with statements (test readability)
+    "F841",     # unused variables in tests (assertions)
 ]
 "conftest.py" = [
     "S101",     # assert usage
+    "S108",     # /tmp paths in tests are fine
     "ARG",      # unused arguments (fixtures)
     "ANN",      # type annotations
 ]
@@ -178,6 +189,8 @@ ignore = [
 "broker/routes/*.py" = ["S101"]
 # Shared code - slightly relaxed
 "shared/*" = ["ANN", "ARG", "PLR"]
+# Patches directory - scripts, not production code
+"worker/patches/**" = ["S", "PLW"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["broker", "worker", "client", "shared"]

@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse, Response
 
-from broker.logging import get_logger
+from broker.log import get_logger
 from broker.models import ErrorResponse, OutputFormat, ResultUploadResponse
 from broker.services.job_service import JobService, get_job_service
 from broker.services.storage import StorageService, get_storage_service

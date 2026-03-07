@@ -21,7 +21,7 @@ class TestProgressListener:
         listener = ProgressListener()
         assert listener._conn is None
         assert listener._running is False
-        assert listener._task is None
+        assert len(listener._pending_tasks) == 0
 
     @pytest.mark.asyncio
     async def test_start_creates_connection(self):

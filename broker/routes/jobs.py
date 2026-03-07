@@ -4,7 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from broker.logging import get_logger
+from broker.log import get_logger
 from broker.models import (
     ErrorResponse,
     JobBatchRequest,

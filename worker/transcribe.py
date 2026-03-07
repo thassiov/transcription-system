@@ -82,7 +82,7 @@ async def process_job(
         await progress.transcribing(0)
 
         async def on_transcription_progress(
-            segment_index: int, total_segments: int, segment_end: float
+            segment_index: int, total_segments: int, segment_end: float  # noqa: ARG001
         ) -> None:
             """Handle streaming segment events from Speaches."""
             if total_segments > 0:

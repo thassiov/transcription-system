@@ -32,7 +32,7 @@ from worker.transcribe import TranscriptionError, process_job
 logger = get_logger(__name__)
 
 
-async def metrics_handler(request: web.Request) -> web.Response:
+async def metrics_handler(request: web.Request) -> web.Response:  # noqa: ARG001
     """Prometheus metrics endpoint handler."""
     metrics_output = generate_latest()
     return web.Response(
@@ -42,7 +42,7 @@ async def metrics_handler(request: web.Request) -> web.Response:
     )
 
 
-async def health_handler(request: web.Request) -> web.Response:
+async def health_handler(request: web.Request) -> web.Response:  # noqa: ARG001
     """Health check endpoint handler.
 
     Includes speaches initialization status to help diagnose startup issues.

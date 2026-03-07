@@ -7,7 +7,7 @@ from fastapi.responses import PlainTextResponse
 from prometheus_client import Counter, Gauge, Histogram, generate_latest
 
 from broker.database import check_connection
-from broker.logging import get_logger
+from broker.log import get_logger
 from broker.models import (
     DashboardStatus,
     HealthResponse,

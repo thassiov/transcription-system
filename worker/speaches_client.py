@@ -8,22 +8,21 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-# Progress callback can be sync or async
-# For transcription: (segment_index, total_segments, segment_end_time)
-ProgressCallback = Callable[[int, int, float], None | Awaitable[None]]
-
-# For diarization: (phase_name, status, percent)
-# phase_name: "segmentation", "embedding", "clustering", "reconstruction"
-# status: "start" or "complete"
-# percent: 0-100
-DiarizationProgressCallback = Callable[[str, str, int], None | Awaitable[None]]
-
 from worker.log import get_logger
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 logger = get_logger(__name__)
+
+# Type aliases for progress callbacks
+# For transcription: (segment_index, total_segments, segment_end_time)
+ProgressCallback = Callable[[int, int, float], None | Awaitable[None]]
+
+# For diarization: (phase_name, status, percent)
+# Phase names: "segmentation", "embedding", "clustering", "reconstruction"
+# Status values: "start" or "complete"
+DiarizationProgressCallback = Callable[[str, str, int], None | Awaitable[None]]
 
 
 class SpeachesError(Exception):
@@ -157,7 +156,7 @@ class SpeachesClient:
         try:
             client = await self._get_client()
 
-            with open(audio_path, "rb") as f:
+            with audio_path.open("rb") as f:
                 files = {"file": (audio_path.name, f, "audio/wav")}
                 data: dict[str, str] = {
                     "model": self.model,
@@ -246,7 +245,7 @@ class SpeachesClient:
             client = await self._get_client()
 
             # Read file content for streaming request
-            with open(audio_path, "rb") as f:
+            with audio_path.open("rb") as f:
                 file_content = f.read()
 
             files = {"file": (audio_path.name, file_content, "audio/wav")}
@@ -362,7 +361,7 @@ class SpeachesClient:
         try:
             client = await self._get_client()
 
-            with open(audio_path, "rb") as f:
+            with audio_path.open("rb") as f:
                 files = {"file": (audio_path.name, f, "audio/wav")}
                 # Enable streaming if we have a progress callback
                 data = {
@@ -406,8 +405,8 @@ class SpeachesClient:
         async with client.stream("POST", url, files=files, data=data) as response:
             response.raise_for_status()
 
-            async for line in response.aiter_lines():
-                line = line.strip()
+            async for raw_line in response.aiter_lines():
+                line = raw_line.strip()
                 if not line or not line.startswith("data: "):
                     continue
 

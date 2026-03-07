@@ -6,7 +6,7 @@ from pathlib import Path
 from uuid import UUID
 
 from broker.config import Settings, get_settings
-from broker.logging import get_logger
+from broker.log import get_logger
 
 logger = get_logger(__name__)
 

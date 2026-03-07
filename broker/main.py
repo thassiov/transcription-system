@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from broker import __version__
 from broker.config import get_settings
 from broker.database import close_pool, init_pool
-from broker.logging import configure_logging, get_logger
+from broker.log import configure_logging, get_logger
 from broker.routes import (
     files_router,
     health_router,
@@ -24,7 +24,7 @@ logger = get_logger(__name__)
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:  # noqa: ARG001
     """Application lifespan manager.
 
     Handles startup and shutdown events.

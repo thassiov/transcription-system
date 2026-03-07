@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, cast
 from pgqueuer import AsyncpgDriver, Queries
 
 from broker.database import fetch_all, fetch_one, fetch_val, get_transaction
-from broker.logging import get_logger
+from broker.log import get_logger
 from broker.models import (
     FileSource,
     JobBatchStatus,

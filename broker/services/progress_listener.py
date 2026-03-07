@@ -8,7 +8,7 @@ import json
 import asyncpg
 
 from broker.config import get_settings
-from broker.logging import get_logger
+from broker.log import get_logger
 
 logger = get_logger(__name__)
 
@@ -28,7 +28,7 @@ class ProgressListener:
     def __init__(self) -> None:
         self._conn: asyncpg.Connection[asyncpg.Record] | None = None
         self._running = False
-        self._task: asyncio.Task[None] | None = None
+        self._pending_tasks: set[asyncio.Task[None]] = set()
         self._write_lock = asyncio.Lock()  # Serialize DB writes
 
     async def start(self) -> None:
@@ -67,14 +67,16 @@ class ProgressListener:
 
     def _handle_notification(
         self,
-        connection: asyncpg.Connection[asyncpg.Record],
-        pid: int,
-        channel: str,
+        connection: asyncpg.Connection[asyncpg.Record],  # noqa: ARG002
+        pid: int,  # noqa: ARG002
+        channel: str,  # noqa: ARG002
         payload: str,
     ) -> None:
         """Handle incoming notification (sync callback, spawns async task)."""
         # asyncpg calls this synchronously, so we need to spawn an async task
-        asyncio.create_task(self._process_notification(payload))
+        task = asyncio.create_task(self._process_notification(payload))
+        self._pending_tasks.add(task)
+        task.add_done_callback(self._pending_tasks.discard)
 
     async def _process_notification(self, payload: str) -> None:
         """Process a progress notification and update the database."""

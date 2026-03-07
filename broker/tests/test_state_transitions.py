@@ -6,7 +6,7 @@ invalid transitions are rejected.
 Job States (from PGQueuer):
 - queued: Waiting in queue
 - picked: Worker has claimed it
-- successful: Completed successfully  
+- successful: Completed successfully
 - exception: Failed after retries
 - canceled: User cancelled
 

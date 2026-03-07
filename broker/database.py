@@ -9,7 +9,7 @@ from uuid import UUID
 import asyncpg
 
 from broker.config import get_settings
-from broker.logging import get_logger
+from broker.log import get_logger
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator

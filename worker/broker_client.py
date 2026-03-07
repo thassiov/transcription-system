@@ -68,7 +68,7 @@ class BrokerClient:
                 dest_path.parent.mkdir(parents=True, exist_ok=True)
 
                 total_size = 0
-                with open(dest_path, "wb") as f:
+                with dest_path.open("wb") as f:
                     async for chunk in response.aiter_bytes(chunk_size=65536):
                         f.write(chunk)
                         total_size += len(chunk)

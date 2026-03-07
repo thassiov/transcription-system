@@ -47,7 +47,7 @@ class Settings(BaseSettings):
 
     # Temporary directory for processing
     temp_dir: Path = Field(
-        default=Path("/tmp/echo-worker"),
+        default=Path("/tmp/echo-worker"),  # noqa: S108
         description="Temporary directory for audio files",
     )
 

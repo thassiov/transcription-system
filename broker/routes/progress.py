@@ -8,7 +8,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, status
 from sse_starlette.sse import EventSourceResponse
 
-from broker.logging import get_logger
+from broker.log import get_logger
 from broker.models import ErrorResponse, JobStage
 from broker.services.job_service import JobNotFoundError, JobService, get_job_service
 
