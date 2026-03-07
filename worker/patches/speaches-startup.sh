@@ -26,6 +26,10 @@ WHISPER_MODEL="${WHISPER__MODEL:-Systran/faster-whisper-small}"
 HF_CACHE="/home/ubuntu/.cache/huggingface/hub"
 READY_FILE="/tmp/speaches-ready"
 STATUS_FILE="/tmp/speaches-status.json"
+SPEACHES_LOG="/tmp/speaches.log"
+
+# Speaches server command (uvicorn with factory)
+SPEACHES_CMD="uvicorn --factory speaches.main:create_app --host 0.0.0.0 --port $SPEACHES_PORT"
 
 # Remove ready/status files on startup (in case of restart)
 rm -f "$READY_FILE" "$STATUS_FILE"
@@ -50,6 +54,14 @@ update_status() {
     local message="$3"
     local model_index="${4:-0}"
     local model_name="${5:-}"
+    local error_detail="${6:-}"
+    
+    local error_json="null"
+    if [ -n "$error_detail" ]; then
+        # Escape quotes in error message
+        error_detail=$(echo "$error_detail" | sed 's/"/\\"/g' | head -c 200)
+        error_json="\"$error_detail\""
+    fi
     
     cat > "$STATUS_FILE" << EOF
 {
@@ -60,7 +72,46 @@ update_status() {
     "total": $TOTAL_MODELS,
     "completed": $model_index,
     "current": "$model_name"
-  }
+  },
+  "download": null,
+  "error": $error_json
+}
+EOF
+    log "$message"
+}
+
+update_status_with_progress() {
+    local status="$1"
+    local step="$2"
+    local message="$3"
+    local model_index="${4:-0}"
+    local model_name="${5:-}"
+    local pct="${6:-0}"
+    local files="${7:-}"
+    
+    local files_done=0
+    local files_total=0
+    if [ -n "$files" ]; then
+        files_done="${files%%/*}"
+        files_total="${files##*/}"
+    fi
+    
+    cat > "$STATUS_FILE" << EOF
+{
+  "status": "$status",
+  "step": "$step",
+  "message": "$message",
+  "models": {
+    "total": $TOTAL_MODELS,
+    "completed": $model_index,
+    "current": "$model_name"
+  },
+  "download": {
+    "percent": $pct,
+    "files_done": $files_done,
+    "files_total": $files_total
+  },
+  "error": null
 }
 EOF
     log "$message"
@@ -68,8 +119,38 @@ EOF
 
 check_model_cached() {
     local model_id="$1"
-    local cache_dir="$HF_CACHE/models--${model_id//\//--.}"
+    # HuggingFace cache format: models--{org}--{model} (/ replaced with --)
+    local cache_dir="$HF_CACHE/models--${model_id//\//--}"
     [ -d "$cache_dir" ]
+}
+
+parse_hf_progress() {
+    # Parse HuggingFace download progress from log file
+    # Returns: "files_done/files_total|percentage" or empty if not found
+    local log_file="$1"
+    local model_id="$2"
+    
+    # Look for lines like: "Fetching 5 files:  60%|██████    | 3/5 [00:43<00:32, 16.18s/it]"
+    # Extract the most recent progress line
+    local progress_line
+    progress_line=$(grep -a "Fetching.*files:" "$log_file" 2>/dev/null | tail -1)
+    
+    if [ -n "$progress_line" ]; then
+        # Extract percentage (e.g., "60%")
+        local pct
+        pct=$(echo "$progress_line" | grep -oE '[0-9]+%' | head -1 | tr -d '%')
+        
+        # Extract files progress (e.g., "3/5")
+        local files
+        files=$(echo "$progress_line" | grep -oE '[0-9]+/[0-9]+' | head -1)
+        
+        if [ -n "$pct" ] && [ -n "$files" ]; then
+            echo "${files}|${pct}"
+            return 0
+        fi
+    fi
+    
+    return 1
 }
 
 download_model() {
@@ -82,29 +163,69 @@ download_model() {
         return 0
     fi
     
-    update_status "initializing" "downloading" "Downloading model: $model_id (this may take a few minutes)..." "$((model_index - 1))" "$model_id"
+    update_status "initializing" "downloading" "Downloading model: $model_id (starting...)" "$((model_index - 1))" "$model_id"
     
-    # Trigger download via API - this blocks until complete
-    local response
-    response=$(curl -sf -X POST "http://localhost:$SPEACHES_PORT/v1/models/$model_id" 2>&1) || {
-        log "WARNING: Download request failed for $model_id, may already be downloading"
-    }
+    # Trigger download via API in background
+    curl -sf -X POST "http://localhost:$SPEACHES_PORT/v1/models/$model_id" > /dev/null 2>&1 &
+    local curl_pid=$!
     
-    # Wait for model to appear in cache (download happens async in speaches)
+    # Wait for model to appear in cache, polling for progress
     local waited=0
+    local last_error=""
     while ! check_model_cached "$model_id" && [ $waited -lt 1800 ]; do
-        sleep 5
-        waited=$((waited + 5))
-        update_status "initializing" "downloading" "Downloading $model_id... (${waited}s elapsed)" "$((model_index - 1))" "$model_id"
+        sleep 2
+        waited=$((waited + 2))
+        
+        # Check if curl finished
+        if ! kill -0 $curl_pid 2>/dev/null; then
+            # curl finished, check if model appeared
+            if check_model_cached "$model_id"; then
+                break
+            fi
+            # Small delay to let files settle
+            sleep 1
+            if check_model_cached "$model_id"; then
+                break
+            fi
+            # Check for errors in speaches log
+            last_error=$(grep -iE "error|failed|exception|401|403|404" "$SPEACHES_LOG" 2>/dev/null | tail -1)
+            if [ -n "$last_error" ]; then
+                update_status "error" "download_failed" "Download failed for $model_id" "$((model_index - 1))" "$model_id" "$last_error"
+                return 1
+            fi
+        fi
+        
+        # Parse progress from speaches log file
+        local progress_info
+        progress_info=$(parse_hf_progress "$SPEACHES_LOG" "$model_id")
+        
+        if [ -n "$progress_info" ]; then
+            local files_progress="${progress_info%%|*}"
+            local pct="${progress_info##*|}"
+            update_status_with_progress "initializing" "downloading" \
+                "Downloading $model_id: ${pct}% (${files_progress} files, ${waited}s)" \
+                "$((model_index - 1))" "$model_id" "$pct" "$files_progress"
+        else
+            update_status "initializing" "downloading" "Downloading $model_id... (${waited}s elapsed)" "$((model_index - 1))" "$model_id"
+        fi
     done
     
     local end_time=$(date +%s)
     local duration=$((end_time - start_time))
     
     if check_model_cached "$model_id"; then
-        update_status "initializing" "model_complete" "Model downloaded: $model_id (${duration}s)" "$model_index" "$model_id"
+        update_status_with_progress "initializing" "model_complete" \
+            "Model downloaded: $model_id (${duration}s)" "$model_index" "$model_id" "100" ""
+        return 0
     else
-        update_status "initializing" "model_warning" "WARNING: Model may not have downloaded: $model_id" "$model_index" "$model_id"
+        # Timeout or other failure
+        last_error=$(grep -iE "error|failed|exception|401|403|404" "$SPEACHES_LOG" 2>/dev/null | tail -1)
+        if [ -n "$last_error" ]; then
+            update_status "error" "download_failed" "Download failed for $model_id" "$model_index" "$model_id" "$last_error"
+        else
+            update_status "error" "download_timeout" "Download timed out for $model_id after ${waited}s" "$model_index" "$model_id" "No error details available"
+        fi
+        return 1
     fi
 }
 
@@ -136,8 +257,9 @@ else
 fi
 
 # Start speaches in background for model downloads
+# Redirect output to log file for progress parsing, and also to stdout via tee
 update_status "initializing" "starting_server" "Starting speaches server..."
-speaches 2>&1 &
+$SPEACHES_CMD 2>&1 | tee -a "$SPEACHES_LOG" &
 SERVER_PID=$!
 
 # Wait for server to be ready
@@ -188,24 +310,35 @@ if [ -f /patches/speaches-diarization-progress.sh ]; then
     PATCHES_APPLIED=1
 fi
 
-# Stop status server (speaches will take over on port 8000)
-if [ -n "$STATUS_SERVER_PID" ]; then
-    kill $STATUS_SERVER_PID 2>/dev/null || true
-fi
-
 if [ $PATCHES_APPLIED -eq 1 ]; then
     log "Patches applied, restarting server..."
-    kill $SERVER_PID
+    
+    # Kill the temporary speaches server (and tee)
+    kill $SERVER_PID 2>/dev/null || true
+    # Also kill any tee processes that might be orphaned
+    pkill -f "tee.*speaches.log" 2>/dev/null || true
     wait $SERVER_PID 2>/dev/null || true
     
     # Mark as ready and update status BEFORE starting final server
     touch "$READY_FILE"
     update_status "ready" "complete" "Speaches ready (models downloaded, patches applied)" "$TOTAL_MODELS" ""
     log "=== Speaches Ready ==="
-    exec speaches
+    
+    # Stop status server (final speaches will handle health)
+    if [ -n "$STATUS_SERVER_PID" ]; then
+        kill $STATUS_SERVER_PID 2>/dev/null || true
+    fi
+    
+    exec $SPEACHES_CMD
 else
     touch "$READY_FILE"
     update_status "ready" "complete" "Speaches ready (no patches needed)" "$TOTAL_MODELS" ""
     log "=== Speaches Ready ==="
+    
+    # Stop status server
+    if [ -n "$STATUS_SERVER_PID" ]; then
+        kill $STATUS_SERVER_PID 2>/dev/null || true
+    fi
+    
     wait $SERVER_PID
 fi
