@@ -27,6 +27,11 @@
 #   # Verify from portus
 #   curl http://10.0.0.158:8000/health
 #
+#   # Download required models (run once)
+#   curl -X POST http://10.0.0.158:8000/v1/models/Systran/faster-whisper-small
+#   curl -X POST http://10.0.0.158:8000/v1/models/Wespeaker/wespeaker-voxceleb-resnet34-LM
+#   curl -X POST http://10.0.0.158:8000/v1/models/fedirz/segmentation_community_1
+#
 # See also:
 #   - deploy/docker/docker-compose.worker.yml - Production (worker + speaches)
 #   - deploy/docker/dev/docker-compose.local.yml - Worker + broker + postgres for dev
