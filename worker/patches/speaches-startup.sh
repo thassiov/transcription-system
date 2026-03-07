@@ -65,24 +65,24 @@ wait_for_server() {
 download_model() {
     local model_id="$1"
     local index="$2"
+    local cached=""
     
     if check_model_cached "$model_id"; then
-        log "[$index/$TOTAL_MODELS] Already cached: $model_id"
-        return 0
+        cached=" (cached)"
     fi
     
-    log "[$index/$TOTAL_MODELS] Downloading: $model_id"
+    log "[$index/$TOTAL_MODELS] Loading: $model_id$cached"
     
-    # Trigger download (blocks until complete)
+    # Always call API - this triggers tracker and handles both cached/fresh models
     # Progress available at /v1/downloads/status while this runs
     local start_time=$(date +%s)
     
     if curl -sf -X POST "http://localhost:$SPEACHES_PORT/v1/models/$model_id" > /dev/null 2>&1; then
         local duration=$(($(date +%s) - start_time))
-        log "[$index/$TOTAL_MODELS] Downloaded: $model_id (${duration}s)"
+        log "[$index/$TOTAL_MODELS] Ready: $model_id (${duration}s)"
         return 0
     else
-        log "[$index/$TOTAL_MODELS] ERROR: Failed to download $model_id"
+        log "[$index/$TOTAL_MODELS] ERROR: Failed to load $model_id"
         return 1
     fi
 }
@@ -133,6 +133,12 @@ fi
 
 # Download models
 log "--- Downloading Models ---"
+
+# Initialize download tracker with total model count
+curl -sf -X POST "http://localhost:$SPEACHES_PORT/v1/downloads/init" \
+    -H "Content-Type: application/json" \
+    -d "{\"models_total\": $TOTAL_MODELS}" > /dev/null 2>&1 || true
+
 model_index=1
 download_failed=0
 

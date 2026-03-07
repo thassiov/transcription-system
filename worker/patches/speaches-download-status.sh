@@ -2,20 +2,20 @@
 # Patch speaches to add /v1/downloads/status endpoint
 #
 # This patch:
-# 1. Creates a download state tracker module
-# 2. Wraps snapshot_download to track progress with callbacks  
+# 1. Creates a download state tracker module (tracks big file downloads only)
+# 2. Patches xet_get in file_download.py to report progress
 # 3. Adds GET /v1/downloads/status endpoint
 #
 # Status response:
 # {
 #   "is_downloading": true,
-#   "current_model": "Systran/faster-whisper-small",
-#   "progress": {
-#     "percent": 45,
-#     "files_done": 2,
-#     "files_total": 5,
+#   "models_done": 1,
+#   "models_total": 3,
+#   "current": {
+#     "model": "Systran/faster-whisper-small",
+#     "file": "model.bin",
 #     "bytes_done": 234567890,
-#     "bytes_total": 500000000,
+#     "bytes_total": 483546902,
 #     "speed_bps": 15000000,
 #     "eta_seconds": 18
 #   }
@@ -26,51 +26,17 @@ echo "[patch] Adding download status endpoint to speaches..."
 
 SPEACHES_SRC="/home/ubuntu/speaches/src/speaches"
 
-# 1. Create download tracker module with custom tqdm class
+# 1. Create download tracker module - simplified for big files only
 cat > "$SPEACHES_SRC/download_tracker.py" << 'PYTHON'
-"""Global download state tracker for speaches.
+"""Download state tracker for speaches.
 
-Provides a custom tqdm class that reports progress to the tracker,
-which can then be queried via the /v1/downloads/status endpoint.
+Tracks only the big file downloads (model.bin, model.onnx) via xet_get.
+Small metadata files are ignored since they download instantly.
 """
 
 import threading
 import time
-from dataclasses import dataclass, field
 from typing import Optional
-
-from tqdm.auto import tqdm as base_tqdm
-
-
-@dataclass
-class DownloadProgress:
-    files_done: int = 0
-    files_total: int = 0
-    bytes_done: int = 0
-    bytes_total: int = 0
-    current_file: str = ""
-    start_time: float = field(default_factory=time.time)
-    last_update: float = field(default_factory=time.time)
-    
-    @property
-    def percent(self) -> int:
-        if self.files_total > 0:
-            return int(100 * self.files_done / self.files_total)
-        return 0
-    
-    @property
-    def speed_bps(self) -> int:
-        elapsed = time.time() - self.start_time
-        if elapsed > 0 and self.bytes_done > 0:
-            return int(self.bytes_done / elapsed)
-        return 0
-    
-    @property
-    def eta_seconds(self) -> Optional[int]:
-        if self.speed_bps > 0 and self.bytes_total > self.bytes_done:
-            remaining = self.bytes_total - self.bytes_done
-            return int(remaining / self.speed_bps)
-        return None
 
 
 class DownloadTracker:
@@ -79,49 +45,99 @@ class DownloadTracker:
     def __init__(self):
         self._lock = threading.Lock()
         self._is_downloading = False
+        self._models_done = 0
+        self._models_total = 0
+        # Current download state
         self._current_model: Optional[str] = None
-        self._progress: Optional[DownloadProgress] = None
+        self._current_file: Optional[str] = None
+        self._bytes_done: int = 0
+        self._bytes_total: int = 0
+        self._file_start_time: float = 0
     
-    def start_download(self, model_id: str, files_total: int = 0):
+    def set_models_total(self, total: int):
+        """Set total number of models to download."""
+        with self._lock:
+            self._models_total = total
+    
+    def start_model(self, model_id: str):
+        """Called when a model download starts."""
         with self._lock:
             self._is_downloading = True
             self._current_model = model_id
-            self._progress = DownloadProgress(files_total=files_total)
+            # Reset file state
+            self._current_file = None
+            self._bytes_done = 0
+            self._bytes_total = 0
+            self._file_start_time = 0
     
-    def set_files_total(self, total: int):
+    def file_started(self, filename: str, total_bytes: int):
+        """Called when the big file (model.bin/onnx) starts downloading."""
         with self._lock:
-            if self._progress is not None:
-                self._progress.files_total = total
+            self._current_file = filename
+            self._bytes_done = 0
+            self._bytes_total = total_bytes
+            self._file_start_time = time.time()
     
-    def file_completed(self):
+    def bytes_downloaded(self, n: int):
+        """Called for each chunk downloaded."""
         with self._lock:
-            if self._progress is not None:
-                self._progress.files_done += 1
-                self._progress.last_update = time.time()
+            self._bytes_done += n
     
-    def finish_download(self):
+    def finish_model(self):
+        """Called when a model download completes."""
         with self._lock:
-            self._is_downloading = False
+            self._models_done += 1
             self._current_model = None
-            self._progress = None
+            self._current_file = None
+            self._bytes_done = 0
+            self._bytes_total = 0
+            self._file_start_time = 0
+            # Check if all done
+            if self._models_done >= self._models_total:
+                self._is_downloading = False
+    
+    def _calc_speed_bps(self) -> Optional[int]:
+        """Calculate download speed in bytes/sec."""
+        if self._file_start_time <= 0 or self._bytes_done <= 0:
+            return None
+        elapsed = time.time() - self._file_start_time
+        if elapsed <= 0:
+            return None
+        return int(self._bytes_done / elapsed)
+    
+    def _calc_eta_seconds(self, speed_bps: Optional[int]) -> Optional[int]:
+        """Calculate ETA in seconds."""
+        if speed_bps is None or speed_bps <= 0:
+            return None
+        remaining = self._bytes_total - self._bytes_done
+        if remaining <= 0:
+            return 0
+        return int(remaining / speed_bps)
     
     def get_status(self) -> dict:
         with self._lock:
-            if not self._is_downloading or self._progress is None:
+            if not self._is_downloading:
                 return {
                     "is_downloading": False,
-                    "current_model": None,
-                    "progress": None,
+                    "models_done": self._models_done,
+                    "models_total": self._models_total,
+                    "current": None,
                 }
+            
+            speed = self._calc_speed_bps()
+            eta = self._calc_eta_seconds(speed)
             
             return {
                 "is_downloading": True,
-                "current_model": self._current_model,
-                "progress": {
-                    "percent": self._progress.percent,
-                    "files_done": self._progress.files_done,
-                    "files_total": self._progress.files_total,
-                    "current_file": self._progress.current_file,
+                "models_done": self._models_done,
+                "models_total": self._models_total,
+                "current": {
+                    "model": self._current_model,
+                    "file": self._current_file,
+                    "bytes_done": self._bytes_done,
+                    "bytes_total": self._bytes_total,
+                    "speed_bps": speed,
+                    "eta_seconds": eta,
                 },
             }
 
@@ -131,65 +147,54 @@ _tracker = DownloadTracker()
 
 def get_tracker() -> DownloadTracker:
     return _tracker
-
-
-class TrackerTqdm(base_tqdm):
-    """Custom tqdm that reports progress to the download tracker.
-    
-    Used as tqdm_class parameter to huggingface_hub.snapshot_download().
-    The tracker is updated when:
-    - __init__ is called (sets files_total from iterable length)
-    - update() is called (increments files_done)
-    - close() is called (ensures final count matches total)
-    """
-    
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        tracker = get_tracker()
-        # total is set from the iterable length
-        if self.total is not None:
-            tracker.set_files_total(int(self.total))
-    
-    def update(self, n=1):
-        result = super().update(n)
-        tracker = get_tracker()
-        for _ in range(int(n)):
-            tracker.file_completed()
-        return result
-    
-    def close(self):
-        # Ensure files_done matches total on close (in case updates were missed)
-        tracker = get_tracker()
-        if tracker._progress is not None and self.total is not None:
-            # Set files_done to match self.n (tqdm's internal counter)
-            with tracker._lock:
-                tracker._progress.files_done = int(self.n)
-        super().close()
 PYTHON
 
 echo "[patch] Created download_tracker.py"
 
 # 2. Create the download status router
 cat > "$SPEACHES_SRC/routers/downloads.py" << 'PYTHON'
-"""Download status endpoint."""
+"""Download status endpoints."""
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 
 from speaches.download_tracker import get_tracker
 
 router = APIRouter(tags=["downloads"])
 
 
+class InitDownloadsRequest(BaseModel):
+    models_total: int
+
+
+@router.post("/v1/downloads/init")
+def init_downloads(request: InitDownloadsRequest) -> JSONResponse:
+    """Initialize download tracking with total model count.
+    
+    Call this before starting model downloads to set the total count.
+    """
+    tracker = get_tracker()
+    tracker.set_models_total(request.models_total)
+    return JSONResponse(content={"status": "ok", "models_total": request.models_total})
+
+
 @router.get("/v1/downloads/status")
 def get_download_status() -> JSONResponse:
-    """Get current download status.
+    """Get current model download status.
     
     Returns:
         JSON with download state:
-        - is_downloading: bool
-        - current_model: model ID being downloaded
-        - progress: {percent, files_done, files_total, bytes_done, bytes_total, speed_bps, eta_seconds}
+        - is_downloading: bool - whether any download is in progress
+        - models_done: int - number of models completed
+        - models_total: int - total models to download
+        - current: object or null - current download info
+            - model: model ID being downloaded
+            - file: filename (model.bin, model.onnx)
+            - bytes_done: bytes downloaded so far
+            - bytes_total: total file size in bytes
+            - speed_bps: download speed in bytes/sec (or null)
+            - eta_seconds: estimated time remaining (or null)
     """
     tracker = get_tracker()
     return JSONResponse(content=tracker.get_status())
@@ -242,138 +247,122 @@ else
     echo "[patch] Downloads router already in main.py"
 fi
 
-# 4. Patch the executor files to add tqdm_class=TrackerTqdm to snapshot_download
-# Each executor has a slightly different call pattern, so we handle them individually
-
-echo "[patch] Patching whisper.py..."
-WHISPER_PY="$SPEACHES_SRC/executors/whisper.py"
-if ! grep -q "TrackerTqdm" "$WHISPER_PY"; then
-    # Add import after __future__
-    sed -i '/^from __future__ import annotations/a from speaches.download_tracker import get_tracker, TrackerTqdm' "$WHISPER_PY"
-    
-    # Replace the snapshot_download call (multiline) with wrapped version
-    python3 - "$WHISPER_PY" << 'PYPATCH'
+# 4. Patch model_registry.py to wrap download_model_files_if_not_exist with start_model/finish_model
+# This ensures tracking works for both fresh downloads AND cached models
+echo "[patch] Patching model_registry.py..."
+MODEL_REGISTRY="$SPEACHES_SRC/model_registry.py"
+if ! grep -q "download_tracker" "$MODEL_REGISTRY"; then
+    python3 - "$MODEL_REGISTRY" << 'PYPATCH'
 import sys
 file_path = sys.argv[1]
 
 with open(file_path, "r") as f:
     content = f.read()
 
-# Original pattern in whisper.py:
-#         _model_repo_path_str = huggingface_hub.snapshot_download(
-#             repo_id=model_id, repo_type="model", allow_patterns=[*allow_patterns, "README.md"]
-#         )
-old_code = '''        _model_repo_path_str = huggingface_hub.snapshot_download(
-            repo_id=model_id, repo_type="model", allow_patterns=[*allow_patterns, "README.md"]
-        )'''
+# Add import at the top
+content = "from speaches.download_tracker import get_tracker\n" + content
 
-new_code = '''        tracker = get_tracker()
-        tracker.start_download(model_id)
+# Replace the download_model_files_if_not_exist method to add tracking
+old_method = '''    def download_model_files_if_not_exist(self, model_id: str) -> bool:
         try:
-            _model_repo_path_str = huggingface_hub.snapshot_download(
-                repo_id=model_id,
-                repo_type="model",
-                allow_patterns=[*allow_patterns, "README.md"],
-                tqdm_class=TrackerTqdm,
-            )
-        finally:
-            tracker.finish_download()'''
+            self.get_model_files(model_id)
+        except Exception:  # noqa: BLE001
+            self.download_model_files(model_id)
+            return True
+        return False'''
 
-content = content.replace(old_code, new_code)
+new_method = '''    def download_model_files_if_not_exist(self, model_id: str) -> bool:
+        tracker = get_tracker()
+        tracker.start_model(model_id)
+        try:
+            self.get_model_files(model_id)
+            # Model already cached
+            return False
+        except Exception:  # noqa: BLE001
+            self.download_model_files(model_id)
+            return True
+        finally:
+            tracker.finish_model()'''
+
+content = content.replace(old_method, new_method)
 
 with open(file_path, "w") as f:
     f.write(content)
+
+print("[patch] model_registry.py patched")
 PYPATCH
-    echo "[patch] whisper.py patched"
 else
-    echo "[patch] whisper.py already patched"
+    echo "[patch] model_registry.py already patched"
 fi
 
-echo "[patch] Patching wespeaker_speaker_embedding.py..."
-WESPEAKER_PY="$SPEACHES_SRC/executors/wespeaker_speaker_embedding.py"
-if ! grep -q "TrackerTqdm" "$WESPEAKER_PY"; then
-    # Add import after first import block
-    sed -i '1s/^/from speaches.download_tracker import get_tracker, TrackerTqdm\n/' "$WESPEAKER_PY"
-    
-    python3 - "$WESPEAKER_PY" << 'PYPATCH'
+# 5. Patch HuggingFace file_download.py to track xet_get downloads (big files only)
+# We skip http_get since those are small metadata files that download instantly
+echo "[patch] Patching file_download.py for xet_get progress..."
+HF_DOWNLOAD="/home/ubuntu/speaches/.venv/lib/python3.12/site-packages/huggingface_hub/file_download.py"
+
+python3 - "$HF_DOWNLOAD" << 'PYPATCH'
 import sys
 file_path = sys.argv[1]
 
 with open(file_path, "r") as f:
     content = f.read()
 
-# Original pattern:
-#         _model_repo_path_str = huggingface_hub.snapshot_download(
-#             repo_id=model_id, repo_type="model", allow_patterns=["model.onnx", "README.md"]
-#         )
-old_code = '''        _model_repo_path_str = huggingface_hub.snapshot_download(
-            repo_id=model_id, repo_type="model", allow_patterns=["model.onnx", "README.md"]
-        )'''
+# Add import for our tracker at the top (after other imports)
+if "from speaches.download_tracker import" not in content:
+    content = content.replace(
+        "from .utils.tqdm import _get_progress_bar_context",
+        '''from .utils.tqdm import _get_progress_bar_context
+try:
+    from speaches.download_tracker import get_tracker as _get_download_tracker
+    _HAS_DOWNLOAD_TRACKER = True
+except ImportError:
+    _HAS_DOWNLOAD_TRACKER = False'''
+    )
 
-new_code = '''        tracker = get_tracker()
-        tracker.start_download(model_id)
-        try:
-            _model_repo_path_str = huggingface_hub.snapshot_download(
-                repo_id=model_id,
-                repo_type="model",
-                allow_patterns=["model.onnx", "README.md"],
-                tqdm_class=TrackerTqdm,
-            )
-        finally:
-            tracker.finish_download()'''
+# Patch xet_get function for large file downloads (model.bin, model.onnx)
+# This is where the actual big files are downloaded via HuggingFace's XET storage
+if "xet_get" in content and "# Track xet download progress" not in content:
+    content = content.replace(
+        '''    progress_cm = _get_progress_bar_context(
+        desc=displayed_filename,
+        log_level=logger.getEffectiveLevel(),
+        total=expected_size,
+        initial=0,
+        name="huggingface_hub.xet_get",
+        _tqdm_bar=_tqdm_bar,
+    )
 
-content = content.replace(old_code, new_code)
+    with progress_cm as progress:
 
-with open(file_path, "w") as f:
-    f.write(content)
-PYPATCH
-    echo "[patch] wespeaker_speaker_embedding.py patched"
-else
-    echo "[patch] wespeaker_speaker_embedding.py already patched"
-fi
+        def progress_updater(progress_bytes: float):
+            progress.update(progress_bytes)''',
+        '''    progress_cm = _get_progress_bar_context(
+        desc=displayed_filename,
+        log_level=logger.getEffectiveLevel(),
+        total=expected_size,
+        initial=0,
+        name="huggingface_hub.xet_get",
+        _tqdm_bar=_tqdm_bar,
+    )
 
-echo "[patch] Patching pyannote_speaker_segmentation.py..."
-PYANNOTE_PY="$SPEACHES_SRC/executors/pyannote_speaker_segmentation.py"
-if ! grep -q "TrackerTqdm" "$PYANNOTE_PY"; then
-    # Add import at top
-    sed -i '1s/^/from speaches.download_tracker import get_tracker, TrackerTqdm\n/' "$PYANNOTE_PY"
-    
-    python3 - "$PYANNOTE_PY" << 'PYPATCH'
-import sys
-file_path = sys.argv[1]
+    # Track xet download progress
+    if _HAS_DOWNLOAD_TRACKER:
+        _tracker = _get_download_tracker()
+        _tracker.file_started(displayed_filename or "", expected_size or 0)
 
-with open(file_path, "r") as f:
-    content = f.read()
+    with progress_cm as progress:
 
-# Original pattern (single line):
-#         _model_repo_path_str = huggingface_hub.snapshot_download(
-#             repo_id=model_id, repo_type="model", allow_patterns=["model.onnx", "README.md"]
-#         )
-old_code = '''        _model_repo_path_str = huggingface_hub.snapshot_download(
-            repo_id=model_id, repo_type="model", allow_patterns=["model.onnx", "README.md"]
-        )'''
-
-new_code = '''        tracker = get_tracker()
-        tracker.start_download(model_id)
-        try:
-            _model_repo_path_str = huggingface_hub.snapshot_download(
-                repo_id=model_id,
-                repo_type="model",
-                allow_patterns=["model.onnx", "README.md"],
-                tqdm_class=TrackerTqdm,
-            )
-        finally:
-            tracker.finish_download()'''
-
-content = content.replace(old_code, new_code)
+        def progress_updater(progress_bytes: float):
+            if _HAS_DOWNLOAD_TRACKER:
+                _tracker.bytes_downloaded(int(progress_bytes))
+            progress.update(progress_bytes)'''
+    )
 
 with open(file_path, "w") as f:
     f.write(content)
+
+print("[patch] file_download.py patched for xet_get progress")
 PYPATCH
-    echo "[patch] pyannote_speaker_segmentation.py patched"
-else
-    echo "[patch] pyannote_speaker_segmentation.py already patched"
-fi
 
 echo "[patch] Download status endpoint patch complete!"
 echo "[patch] New endpoint: GET /v1/downloads/status"
