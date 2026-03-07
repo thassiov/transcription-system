@@ -260,9 +260,6 @@ omit = [
     "*/tests/*",
     "*/.venv/*",
     "*/conftest.py",
-    # Legacy files (to be removed)
-    "worker/server.py",
-    "worker/test_merge.py",
     # Entry points (tested via integration/e2e tests)
     "*/__main__.py",
     "broker/main.py",
@@ -272,7 +269,7 @@ omit = [
     "broker/services/job_service.py",
     # Logging setup (config-only, no business logic)
     "broker/logging.py",
-    "worker/logging.py",
+    "worker/log.py",
     "client/log_setup.py",
 ]
 branch = true
