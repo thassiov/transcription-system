@@ -1,470 +1,458 @@
-# Echo Distributed Transcription System
+# Echo Transcription System - Architecture
 
 ## Overview
 
-Echo is a distributed audio transcription system that queues jobs, processes them via a GPU-powered worker, and stores results in PostgreSQL.
+Echo is a distributed audio transcription system with speaker diarization. It consists of four main components:
 
 ```
-┌─────────────────────────────────────────────────────────────────────────────────┐
-│                              GRID.LOCAL NETWORK                                 │
-│                                  10.0.0.0/24                                    │
-├─────────────────────────────────────────────────────────────────────────────────┤
-│                                                                                 │
-│    ┌──────────────┐         ┌──────────────┐         ┌──────────────────────┐  │
-│    │   CLIENT     │         │    BROKER    │         │      WORKER          │  │
-│    │              │  HTTP   │              │  Queue  │                      │  │
-│    │  curl/app    ├────────►│ echo.grid.   ├────────►│  gaming-pc           │  │
-│    │              │         │ local:8080   │ (PG)    │  10.0.0.158          │  │
-│    └──────────────┘         └──────┬───────┘         └──────────┬───────────┘  │
-│                                    │                            │              │
-│                                    │ SQL                        │ HTTP         │
-│                                    ▼                            ▼              │
-│                             ┌──────────────┐            ┌───────────────┐      │
-│                             │  POSTGRESQL  │            │   SPEACHES    │      │
-│                             │              │            │               │      │
-│                             │ postgres.    │            │  GPU-powered  │      │
-│                             │ grid.local   │            │  Whisper ASR  │      │
-│                             │ :5432        │            │  :9000        │      │
-│                             └──────────────┘            └───────────────┘      │
-│                                                                                 │
-└─────────────────────────────────────────────────────────────────────────────────┘
+┌─────────┐     ┌─────────┐     ┌──────────┐     ┌──────────┐
+│  Client │────▶│  Broker │────▶│ PostgreSQL│────▶│  Worker  │
+└─────────┘     └─────────┘     └──────────┘     └──────────┘
+                                                       │
+                                                       ▼
+                                                 ┌──────────┐
+                                                 │ Speaches │
+                                                 └──────────┘
+```
+
+| Component | Purpose | Technology |
+|-----------|---------|------------|
+| **Broker** | REST API, file storage, job management | FastAPI, asyncpg |
+| **PostgreSQL** | Job queue, metadata, progress tracking | PostgreSQL + pgqueuer |
+| **Worker** | Job processing, transcription orchestration | Python, pgqueuer |
+| **Speaches** | Speech-to-text, speaker diarization | faster-whisper, pyannote |
+
+---
+
+## Component Details
+
+### Broker
+
+The broker is the API gateway and file storage layer.
+
+**Responsibilities:**
+- Accept file uploads via REST API
+- Store audio files on disk
+- Create jobs in the queue
+- Track job progress via PostgreSQL LISTEN/NOTIFY
+- Serve transcription results
+
+**Key Endpoints:**
+| Endpoint | Method | Purpose |
+|----------|--------|---------|
+| `/upload` | POST | Upload audio file, create job |
+| `/jobs/{id}` | GET | Get job status and details |
+| `/jobs/batch` | POST | Get status for multiple jobs |
+| `/files/{file_id}/source` | GET | Download source audio |
+| `/files/{file_id}/result` | GET | Download transcription result |
+| `/health` | GET | Health check |
+| `/metrics` | GET | Prometheus metrics |
+
+**Progress Listener:**
+The broker runs a `ProgressListener` that:
+1. Opens a dedicated PostgreSQL connection
+2. Executes `LISTEN job_progress`
+3. When NOTIFY arrives, updates the `job_progress` table
+4. Uses `asyncio.Lock` to serialize concurrent writes (required by asyncpg)
+
+### PostgreSQL
+
+PostgreSQL serves as both the job queue (via pgqueuer) and the data store.
+
+**Tables:**
+| Table | Purpose |
+|-------|---------|
+| `pgqueuer` | Active job queue (jobs waiting or in progress) |
+| `pgqueuer_log` | Completed/failed jobs (moved here after completion) |
+| `files` | File metadata (original name, duration, size, checksum) |
+| `job_metadata` | Job settings and results (language, diarize, output formats) |
+| `job_progress` | Current progress state (stage, percent, message) |
+| `job_results` | Full transcription JSON |
+
+**Job Lifecycle in Database:**
+```
+1. Job created    → INSERT into pgqueuer (status: queued)
+2. Worker picks   → UPDATE pgqueuer (status: picked)
+3. Job completes  → DELETE from pgqueuer, INSERT into pgqueuer_log
+4. Results saved  → INSERT into job_results
+```
+
+### Worker
+
+The worker processes transcription jobs.
+
+**Responsibilities:**
+- Poll PostgreSQL for queued jobs (via pgqueuer)
+- Download source audio from broker
+- Orchestrate transcription and diarization via Speaches
+- Generate output formats (JSON, SRT, TXT)
+- Upload results back to broker
+- Report progress via PostgreSQL NOTIFY
+
+**Configuration (Environment Variables):**
+| Variable | Purpose | Example |
+|----------|---------|---------|
+| `ECHO_WORKER_DATABASE_URL` | PostgreSQL connection | `postgresql://echo:echo@localhost:5432/echo` |
+| `ECHO_WORKER_BROKER_URL` | Broker API URL | `http://localhost:8080` |
+| `ECHO_WORKER_SPEACHES_URL` | Speaches API URL | `http://localhost:8000` |
+| `ECHO_WORKER_LOG_LEVEL` | Log verbosity | `INFO` or `DEBUG` |
+
+### Speaches
+
+Speaches is the ML inference server for speech processing.
+
+**Endpoints Used:**
+| Endpoint | Purpose |
+|----------|---------|
+| `/v1/audio/transcriptions` | Transcribe audio to text |
+| `/v1/audio/diarization` | Identify speakers |
+| `/health` | Health check |
+| `/v1/models` | List loaded models |
+
+**Models:**
+- **Whisper** (`Systran/faster-whisper-small`): Speech-to-text
+- **Segmentation** (`fedirz/segmentation_community_1`): Speaker segmentation
+- **Embedding** (`Wespeaker/wespeaker-voxceleb-resnet34-LM`): Speaker identification
+- **VAD** (`silero_vad_v5`): Voice activity detection
+
+---
+
+## Request Flow
+
+### 1. File Upload
+
+```
+Client                          Broker                         PostgreSQL
+  │                               │                               │
+  │  POST /upload                 │                               │
+  │  [audio file + options]  ────▶│                               │
+  │                               │                               │
+  │                               │  Save file to disk            │
+  │                               │  Extract audio metadata       │
+  │                               │                               │
+  │                               │  INSERT files                 │
+  │                               │──────────────────────────────▶│
+  │                               │                               │
+  │                               │  INSERT job_metadata          │
+  │                               │──────────────────────────────▶│
+  │                               │                               │
+  │                               │  INSERT pgqueuer (enqueue)    │
+  │                               │──────────────────────────────▶│
+  │                               │                               │
+  │                               │  INSERT job_progress          │
+  │                               │──────────────────────────────▶│
+  │                               │                               │
+  │  {job_id, file_id, status}   │                               │
+  │◀──────────────────────────────│                               │
+```
+
+### 2. Job Processing
+
+```
+Worker                         PostgreSQL                      Broker
+  │                               │                               │
+  │  SELECT FROM pgqueuer         │                               │
+  │  (pgqueuer library polls) ───▶│                               │
+  │                               │                               │
+  │◀── Job {id, payload}          │                               │
+  │                               │                               │
+  │  UPDATE pgqueuer              │                               │
+  │  SET status='picked' ────────▶│                               │
+  │                               │                               │
+  │  GET /files/{id}/source       │                               │
+  │──────────────────────────────────────────────────────────────▶│
+  │                               │                               │
+  │◀───────────────────────────────────────────── [audio bytes]   │
+  │                               │                               │
+  │  [Process with Speaches...]   │                               │
+  │                               │                               │
+  │  POST /files/{id}/result      │                               │
+  │──────────────────────────────────────────────────────────────▶│
+  │                               │                               │
+  │  Job complete                 │                               │
+  │  (pgqueuer marks successful)─▶│                               │
+```
+
+### 3. Progress Reporting
+
+```
+Worker                         PostgreSQL                      Broker
+  │                               │                               │
+  │  NOTIFY job_progress          │                               │
+  │  {job_id, stage, percent} ───▶│                               │
+  │                               │                               │
+  │                               │──── NOTIFY ──────────────────▶│
+  │                               │     (via LISTEN connection)   │
+  │                               │                               │
+  │                               │◀── UPDATE job_progress ───────│
+  │                               │                               │
 ```
 
 ---
 
-## Component Architecture
+## Processing Stages
 
-### 1. The Broker (echo.grid.local / 10.0.0.66)
+Each job goes through these stages:
 
-The broker is a FastAPI application running on LXC container 119. It's the central coordinator.
+### Stage: downloading (0% → 100%)
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    LXC 119 - ECHO BROKER                        │
-│                      10.0.0.66                                  │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │                    SYSTEMD                              │   │
-│   │              echo-broker.service                        │   │
-│   └─────────────────────────┬───────────────────────────────┘   │
-│                             │                                   │
-│                             ▼                                   │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │                  FASTAPI APP                            │   │
-│   │                   :8080                                 │   │
-│   │                                                         │   │
-│   │  Endpoints:                                             │   │
-│   │  ├── POST /jobs          Create transcription job       │   │
-│   │  ├── GET  /jobs/{id}     Get job status/results         │   │
-│   │  ├── GET  /health        Health check                   │   │
-│   │  └── GET  /metrics       Prometheus metrics             │   │
-│   │                                                         │   │
-│   │  Queue: PGQueuer (PostgreSQL-backed)                    │   │
-│   │  Storage: /opt/echo/storage/ (audio files)              │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                                                                 │
-│   Files:                                                        │
-│   ├── /opt/echo/              Application code + venv           │
-│   ├── /opt/echo/.env          Database credentials              │
-│   ├── /var/log/echo/          JSON application logs             │
-│   └── /etc/alloy/config.alloy Observability agent               │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+Worker downloads the source audio file from the broker.
+
+```python
+await broker.download_source(file_id, audio_path)
 ```
 
-**What it does:**
-1. Accepts audio file uploads via HTTP
-2. Stores files locally
-3. Creates job entries in PostgreSQL
-4. Enqueues jobs via PGQueuer (uses PostgreSQL as the queue)
-5. Returns job status and results to clients
+- 0%: Starting download
+- 100%: File saved to worker's temp directory
+
+### Stage: transcribing (0% → 100%)
+
+**This stage currently makes TWO calls to Speaches (see Known Issues).**
+
+#### First Call: Streaming Transcription (0% → 95%)
+
+```python
+transcript = await speaches.transcribe_streaming(
+    audio_path,
+    language=language,
+    progress_callback=on_transcription_progress,
+)
+```
+
+- Calls `/v1/audio/transcriptions` with `stream=true`
+- Receives Server-Sent Events (SSE) with progress:
+  ```
+  data: {"type": "transcript.progress", "segment_index": 1, "total_segments": 3}
+  data: {"type": "transcript.text.delta", "delta": " Hello"}
+  data: {"type": "transcript.text.done"}
+  ```
+- Progress: 0% → 31% → 63% → 95% (capped at 95%)
+
+#### Second Call: Full Transcription (95% → 100%)
+
+```python
+# Inside transcribe_streaming(), after streaming completes:
+return await self.transcribe(audio_path, language)
+```
+
+- Calls `/v1/audio/transcriptions` WITHOUT streaming
+- Returns full JSON with word-level timestamps
+- Word timestamps are REQUIRED for diarization alignment
+- Progress: 95% → 100%
+
+**Why two calls?** See "Known Issues" section below.
+
+### Stage: diarizing (0% → 100%)
+
+```python
+speaker_segments = await speaches.diarize(audio_path)
+transcript = merge_transcript_with_speakers(transcript, speaker_segments)
+```
+
+- Calls `/v1/audio/diarization`
+- Returns speaker segments:
+  ```json
+  [
+    {"start": 0.0, "end": 2.5, "speaker": "SPEAKER_00"},
+    {"start": 2.5, "end": 5.0, "speaker": "SPEAKER_01"}
+  ]
+  ```
+- Merges speaker labels into transcript segments
+- 0%: Starting diarization
+- 100%: Speakers identified and merged
+
+### Stage: uploading (0% → 100%)
+
+```python
+await broker.upload_result(file_id, outputs, transcript)
+```
+
+- Generates output formats (JSON, SRT, TXT)
+- Uploads to broker via `POST /files/{file_id}/result`
+- 0%: Starting upload
+- 100%: Results saved
+
+### Stage: complete (100%)
+
+Job finished successfully. Results available for download.
 
 ---
 
-### 2. The Worker (gaming-pc / 10.0.0.158)
+## Output Formats
 
-The worker runs as a Docker container on gaming-pc (Windows + WSL2), consuming jobs from the queue.
+### JSON (transcript.json)
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                 GAMING-PC (Windows + WSL2)                      │
-│                      10.0.0.158                                 │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │                    WSL2 - Ubuntu                        │   │
-│   │                                                         │   │
-│   │   ┌───────────────────────────────────────────────┐     │   │
-│   │   │              DOCKER ENGINE                    │     │   │
-│   │   │                                               │     │   │
-│   │   │   ┌─────────────────┐   ┌─────────────────┐   │     │   │
-│   │   │   │  echo-worker    │   │   speaches      │   │     │   │
-│   │   │   │                 │   │                 │   │     │   │
-│   │   │   │  PGQueuer       │──►│  Whisper API    │   │     │   │
-│   │   │   │  Consumer       │   │  :9000          │   │     │   │
-│   │   │   │                 │   │                 │   │     │   │
-│   │   │   │  Metrics :9090  │   │  GPU: RTX 3060  │   │     │   │
-│   │   │   └────────┬────────┘   └─────────────────┘   │     │   │
-│   │   │            │                                  │     │   │
-│   │   │            │ worker_default network           │     │   │
-│   │   └────────────┼──────────────────────────────────┘     │   │
-│   │                │                                        │   │
-│   └────────────────┼────────────────────────────────────────┘   │
-│                    │                                            │
-│                    ▼ :9091 (host port)                          │
-│              [Windows Firewall blocks external access]          │
-│                                                                 │
-│   Files (in WSL):                                               │
-│   ├── ~/echo-worker/docker-compose.yml                          │
-│   └── ~/echo-worker/.env                                        │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+Full transcript with all metadata:
+
+```json
+{
+  "text": "Hello world",
+  "language": "en",
+  "duration": 2.5,
+  "segments": [
+    {
+      "start": 0.0,
+      "end": 1.2,
+      "text": "Hello",
+      "speaker": "SPEAKER_00",
+      "words": [
+        {"word": "Hello", "start": 0.0, "end": 0.5}
+      ]
+    }
+  ],
+  "speakers": ["SPEAKER_00"]
+}
 ```
 
-**What it does:**
-1. Polls PostgreSQL queue via PGQueuer
-2. Fetches audio file from broker
-3. Sends audio to Speaches (local Whisper API)
-4. Speaches transcribes using GPU (RTX 3060)
-5. Worker writes results back to PostgreSQL
-6. Updates job status
+### SRT (transcript.srt)
 
----
-
-### 3. The Database (postgres.grid.local / 10.0.0.100)
-
-PostgreSQL serves dual purposes: data storage AND job queue.
+Standard subtitle format:
 
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                    POSTGRESQL SERVER                            │
-│                postgres.grid.local:5432                         │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   Database: echo                                                │
-│                                                                 │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │                 APPLICATION TABLES                      │   │
-│   │                                                         │   │
-│   │  files          │ Audio file metadata                   │   │
-│   │  job_metadata   │ Job configuration (language, etc)     │   │
-│   │  job_progress   │ Processing progress tracking          │   │
-│   │  job_results    │ Transcription output + segments       │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                                                                 │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │                  PGQUEUER TABLES                        │   │
-│   │                                                         │   │
-│   │  pgqueuer_jobs           │ Job queue entries            │   │
-│   │  pgqueuer_statistics     │ Queue metrics                │   │
-│   │  pgqueuer_schedules      │ Scheduled jobs               │   │
-│   │                                                         │   │
-│   │  + Functions for LISTEN/NOTIFY                          │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+1
+00:00:00,000 --> 00:00:01,200
+[SPEAKER_00] Hello
+
+2
+00:00:01,200 --> 00:00:02,500
+[SPEAKER_00] world
 ```
 
-**PGQueuer** uses PostgreSQL's LISTEN/NOTIFY for real-time job dispatch - no external message broker needed!
+### TXT (transcript.txt)
 
----
-
-## Job Flow
-
-Here's how a transcription request flows through the system:
+Plain text with speaker labels:
 
 ```
-┌────────┐      ┌────────────┐      ┌────────────┐      ┌────────────┐      ┌──────────┐
-│ CLIENT │      │   BROKER   │      │ POSTGRESQL │      │   WORKER   │      │ SPEACHES │
-└───┬────┘      └─────┬──────┘      └─────┬──────┘      └─────┬──────┘      └────┬─────┘
-    │                 │                   │                   │                  │
-    │ POST /jobs      │                   │                   │                  │
-    │ + audio file    │                   │                   │                  │
-    ├────────────────►│                   │                   │                  │
-    │                 │                   │                   │                  │
-    │                 │ Store file        │                   │                  │
-    │                 │ locally           │                   │                  │
-    │                 │                   │                   │                  │
-    │                 │ INSERT job        │                   │                  │
-    │                 ├──────────────────►│                   │                  │
-    │                 │                   │                   │                  │
-    │                 │ ENQUEUE           │                   │                  │
-    │                 ├──────────────────►│                   │                  │
-    │                 │                   │                   │                  │
-    │  202 Accepted   │                   │ NOTIFY            │                  │
-    │  job_id: 123    │                   ├──────────────────►│                  │
-    │◄────────────────┤                   │                   │                  │
-    │                 │                   │                   │                  │
-    │                 │                   │ DEQUEUE job       │                  │
-    │                 │                   │◄──────────────────┤                  │
-    │                 │                   │                   │                  │
-    │                 │ GET /files/{id}   │                   │                  │
-    │                 │◄──────────────────┼───────────────────┤                  │
-    │                 │                   │                   │                  │
-    │                 │ audio file bytes  │                   │                  │
-    │                 ├───────────────────┼──────────────────►│                  │
-    │                 │                   │                   │                  │
-    │                 │                   │                   │ POST /transcribe │
-    │                 │                   │                   ├─────────────────►│
-    │                 │                   │                   │                  │
-    │                 │                   │                   │    (GPU work)    │
-    │                 │                   │                   │       ~~~        │
-    │                 │                   │                   │                  │
-    │                 │                   │                   │ transcript JSON  │
-    │                 │                   │                   │◄─────────────────┤
-    │                 │                   │                   │                  │
-    │                 │                   │ UPDATE results    │                  │
-    │                 │                   │◄──────────────────┤                  │
-    │                 │                   │                   │                  │
-    │                 │                   │ Mark COMPLETE     │                  │
-    │                 │                   │◄──────────────────┤                  │
-    │                 │                   │                   │                  │
-    │ GET /jobs/123   │                   │                   │                  │
-    ├────────────────►│                   │                   │                  │
-    │                 │ SELECT            │                   │                  │
-    │                 ├──────────────────►│                   │                  │
-    │                 │◄──────────────────┤                   │                  │
-    │                 │                   │                   │                  │
-    │  200 OK         │                   │                   │                  │
-    │  transcript     │                   │                   │                  │
-    │◄────────────────┤                   │                   │                  │
-    │                 │                   │                   │                  │
+# Transcription
+# Duration: 2.5s
+# Language: en
+# Speakers: SPEAKER_00
+
+[00:00] [SPEAKER_00] Hello world
 ```
 
 ---
 
-## Observability Stack
+## Known Issues
 
-All metrics and logs flow to the central monitoring infrastructure:
+### Issue: Double Transcription Call
 
+**Problem:** The worker makes two separate calls to Speaches for transcription:
+1. Streaming call - for progress updates
+2. Sync call - for word timestamps
+
+**Impact:**
+- ~2x transcription time
+- ~2x GPU usage
+- Inefficient
+
+**Why it happens:**
+- Streaming mode returns text incrementally but WITHOUT word-level timestamps
+- Diarization alignment REQUIRES word timestamps to merge speaker labels
+- So we call streaming for progress UX, then sync for actual data
+
+**Potential fixes:**
+1. **Upstream fix**: Modify Speaches to return word timestamps in streaming mode
+2. **Skip streaming**: Don't use streaming, estimate progress from audio duration
+3. **Conditional**: Only do streaming call if client is actively polling progress
+
+**Current mitigation:**
+- Progress caps at 95% during streaming
+- Shows 100% only after sync call completes
+- User sees progress stall at 95% (honest about the wait)
+
+### Issue: VAD Failures on Some Audio
+
+**Problem:** Some audio files fail with:
 ```
-┌─────────────────────────────────────────────────────────────────────────────────┐
-│                           OBSERVABILITY FLOW                                    │
-└─────────────────────────────────────────────────────────────────────────────────┘
-
-     ECHO LXC (10.0.0.66)                         MONITORING (10.0.0.30)
-    ┌─────────────────────────┐                  ┌─────────────────────────┐
-    │                         │                  │                         │
-    │  ┌─────────────────┐    │                  │   ┌─────────────────┐   │
-    │  │  ECHO BROKER    │    │   scrape/push    │   │   PROMETHEUS    │   │
-    │  │                 │    │                  │   │     :9090       │   │
-    │  │  /metrics ──────┼────┼─────────────────►│   │                 │   │
-    │  │  :8080          │    │                  │   │  Stores:        │   │
-    │  └─────────────────┘    │                  │   │  - job counts   │   │
-    │                         │                  │   │  - queue depth  │   │
-    │  ┌─────────────────┐    │                  │   │  - latencies    │   │
-    │  │     ALLOY       │    │                  │   │  - node stats   │   │
-    │  │                 │    │                  │   └─────────────────┘   │
-    │  │  Collects:      │    │   remote_write   │                         │
-    │  │  - node metrics ├────┼─────────────────►│   ┌─────────────────┐   │
-    │  │  - broker metrics    │                  │   │      LOKI       │   │
-    │  │  - journal logs │    │                  │   │     :3100       │   │
-    │  │  - file logs    │    │   push           │   │                 │   │
-    │  │    (/var/log/   ├────┼─────────────────►│   │  Stores:        │   │
-    │  │     echo/*.log) │    │                  │   │  - broker logs  │   │
-    │  └─────────────────┘    │                  │   │  - systemd logs │   │
-    │                         │                  │   └─────────────────┘   │
-    └─────────────────────────┘                  │                         │
-                                                 │   ┌─────────────────┐   │
-     GAMING-PC (10.0.0.158)                      │   │    GRAFANA      │   │
-    ┌─────────────────────────┐                  │   │     :3000       │   │
-    │                         │                  │   │                 │   │
-    │  ┌─────────────────┐    │   (blocked)      │   │  Dashboards     │   │
-    │  │  ECHO WORKER    │    │       X          │   │  Alerts         │   │
-    │  │                 │    │                  │   └─────────────────┘   │
-    │  │  /metrics ──────┼────┼ ─ ─ ─ ─ ─ ─ ─ ─►│                         │
-    │  │  :9091          │    │                  │                         │
-    │  │                 │    │  Windows FW      │                         │
-    │  └─────────────────┘    │  blocks this     │                         │
-    │                         │                  │                         │
-    └─────────────────────────┘                  └─────────────────────────┘
+RuntimeError: No clip timestamps found. Set 'vad_filter' to True or provide 'clip_timestamps'.
 ```
 
-### Alloy Configuration
+**Cause:** Speaches VAD (Voice Activity Detection) doesn't detect speech in the audio.
 
-Alloy on the broker collects multiple data sources:
+**Affected files:** Quiet audio, unusual formats, music-heavy content.
 
+**Workaround:** None currently. These jobs fail with `exception` status.
+
+---
+
+## Database Schema
+
+### files
+```sql
+CREATE TABLE files (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    original_name VARCHAR(500) NOT NULL,
+    source VARCHAR(50) NOT NULL DEFAULT 'api',
+    source_path VARCHAR(1000),
+    source_client_id VARCHAR(255),
+    audio_duration_seconds DOUBLE PRECISION,
+    file_size_bytes BIGINT,
+    checksum VARCHAR(64),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                    ALLOY PIPELINE                               │
-│                  /etc/alloy/config.alloy                        │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   METRICS SOURCES                      METRICS DESTINATION      │
-│   ┌─────────────────────┐              ┌──────────────────┐     │
-│   │ prometheus.exporter │              │ prometheus.      │     │
-│   │ .unix "node"        ├─────────────►│ remote_write     │     │
-│   │ (CPU, mem, disk)    │              │                  │     │
-│   └─────────────────────┘              │ http://10.0.0.30 │     │
-│                                        │ :9090/api/v1/    │     │
-│   ┌─────────────────────┐              │ write            │     │
-│   │ prometheus.scrape   ├─────────────►│                  │     │
-│   │ "echo_broker"       │              └──────────────────┘     │
-│   │ localhost:8080      │                                       │
-│   └─────────────────────┘                                       │
-│                                                                 │
-│   LOG SOURCES                          LOG DESTINATION          │
-│   ┌─────────────────────┐              ┌──────────────────┐     │
-│   │ loki.source.journal │              │ loki.write       │     │
-│   │ (systemd logs)      ├─────────────►│                  │     │
-│   │ host: "echo"        │              │ http://10.0.0.30 │     │
-│   └─────────────────────┘              │ :3100/loki/api/  │     │
-│                                        │ v1/push          │     │
-│   ┌─────────────────────┐              │                  │     │
-│   │ loki.source.file    │   process    │                  │     │
-│   │ /var/log/echo/*.log ├────────────► │                  │     │
-│   │                     │   (parse     │                  │     │
-│   │ job: "echo-broker"  │    JSON)     │                  │     │
-│   └─────────────────────┘              └──────────────────┘     │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+
+### job_metadata
+```sql
+CREATE TABLE job_metadata (
+    job_id INTEGER PRIMARY KEY,
+    file_id UUID NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    language VARCHAR(10),
+    diarize BOOLEAN DEFAULT TRUE,
+    priority INTEGER DEFAULT 0,
+    output_formats TEXT[] DEFAULT ARRAY['json', 'txt', 'srt'],
+    started_at TIMESTAMPTZ,
+    completed_at TIMESTAMPTZ,
+    processing_time_seconds DOUBLE PRECISION,
+    error_message TEXT,
+    result_language VARCHAR(10),
+    result_speakers TEXT[],
+    result_segment_count INTEGER,
+    result_word_count INTEGER,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+```
+
+### job_progress
+```sql
+CREATE TABLE job_progress (
+    job_id INTEGER PRIMARY KEY,
+    stage VARCHAR(50) NOT NULL,
+    percent INTEGER NOT NULL DEFAULT 0,
+    message TEXT,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+```
+
+### job_results
+```sql
+CREATE TABLE job_results (
+    job_id INTEGER PRIMARY KEY,
+    result_json JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 ```
 
 ---
 
-## DNS Resolution
+## Metrics
 
-OPNsense Unbound provides DNS for grid.local:
+### Broker Metrics (Prometheus)
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    OPNSENSE UNBOUND DNS                         │
-│                       10.0.0.1:53                               │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   Host Overrides:                                               │
-│                                                                 │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │  Hostname                    IP            Status       │   │
-│   ├─────────────────────────────────────────────────────────┤   │
-│   │  echo.grid.local          → 10.0.0.66     ✓ enabled     │   │
-│   │  postgres.grid.local      → 10.0.0.100    ✓ enabled     │   │
-│   │  prometheus.grid.local    → 10.0.0.30     ✓ enabled     │   │
-│   │  transcription-orch...    → 10.0.0.66     ✗ disabled    │   │
-│   │  ...                                                    │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                                                                 │
-│   Note: gaming-pc has DHCP/DNS mismatch issue                   │
-│         DNS says 10.0.0.105, DHCP gives 10.0.0.158              │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
+Available at `/metrics`:
 
----
+- `echo_broker_requests_total` - Total HTTP requests
+- `echo_broker_request_duration_seconds` - Request latency
+- `echo_broker_jobs_created_total` - Jobs created
+- `echo_broker_storage_bytes` - Storage used
 
-## Ansible Automation
+### Worker Metrics (Prometheus)
 
-Three roles were created for repeatable deployment:
+Available at worker's `/metrics` (default port 9090):
 
-```
-/storage/dev/personal/grid.local/ansible/
-├── inventory/
-│   └── hosts.yml                 # echo host definition
-│
-├── roles/
-│   ├── echo-database/
-│   │   ├── files/
-│   │   │   └── schema.sql        # Full PGQueuer schema
-│   │   ├── defaults/main.yml     # DB connection settings
-│   │   └── tasks/main.yml        # Apply schema
-│   │
-│   ├── echo-broker/
-│   │   ├── defaults/main.yml     # All configurable vars
-│   │   ├── handlers/main.yml     # restart broker, restart alloy
-│   │   ├── tasks/
-│   │   │   ├── main.yml          # Full deployment
-│   │   │   └── alloy.yml         # Observability setup
-│   │   └── templates/
-│   │       ├── echo-broker.env.j2
-│   │       ├── echo-broker.service.j2
-│   │       └── alloy-config.alloy.j2
-│   │
-│   └── echo-worker/
-│       └── (Docker deployment for gaming-pc)
-│
-└── playbooks/
-    ├── echo.yml                  # Full deployment
-    ├── echo-broker.yml           # Broker only
-    └── echo-worker.yml           # Worker only
-```
-
-**Deployment command:**
-```bash
-cd /storage/dev/personal/grid.local/ansible
-ansible-playbook playbooks/echo.yml
-```
-
----
-
-## Physical Infrastructure
-
-Where everything actually runs:
-
-```
-┌─────────────────────────────────────────────────────────────────────────────────┐
-│                              HOMELAB RACK                                       │
-├─────────────────────────────────────────────────────────────────────────────────┤
-│                                                                                 │
-│   ┌─────────────────────────────────────────────────────────────────────────┐   │
-│   │  PVE-GATEWAY (Proxmox VE)                                               │   │
-│   │  └── VM 100: OPNsense (router, DHCP, DNS)                               │   │
-│   └─────────────────────────────────────────────────────────────────────────┘   │
-│                                                                                 │
-│   ┌─────────────────────────────────────────────────────────────────────────┐   │
-│   │  PVE-PERSONAL (Proxmox VE)                                              │   │
-│   │  ├── LXC 119: echo ◄───────────────── BROKER RUNS HERE                  │   │
-│   │  ├── LXC xxx: postgres                                                  │   │
-│   │  ├── LXC xxx: prometheus + loki + grafana                               │   │
-│   │  └── ...                                                                │   │
-│   └─────────────────────────────────────────────────────────────────────────┘   │
-│                                                                                 │
-│   ┌─────────────────────────────────────────────────────────────────────────┐   │
-│   │  GAMING-PC (Windows 11 + WSL2)                                          │   │
-│   │  ├── RTX 3060 GPU                                                       │   │
-│   │  ├── Docker (in WSL2)                                                   │   │
-│   │  │   ├── echo-worker ◄───────────────  WORKER RUNS HERE                 │   │
-│   │  │   └── speaches (Whisper API)                                         │   │
-│   │  └── ...                                                                │   │
-│   └─────────────────────────────────────────────────────────────────────────┘   │
-│                                                                                 │
-└─────────────────────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Verification Commands
-
-```bash
-# Check broker health
-curl http://echo.grid.local:8080/health | jq
-
-# Check Prometheus targets
-curl -s http://10.0.0.30:9090/api/v1/targets | \
-  jq '.data.activeTargets[] | select(.labels.job | contains("echo"))'
-
-# Query recent logs from Loki
-curl -s 'http://10.0.0.30:3100/loki/api/v1/query' \
-  --data-urlencode 'query={job="echo-broker"} | limit 5' | jq
-
-# Check Alloy status on broker
-ssh marshal@echo.grid.local "sudo systemctl status alloy"
-
-# Check worker container
-ssh -i ~/.ssh/id_rsa 'thassio victor'@10.0.0.158 \
-  'wsl -d Ubuntu -e bash -lc "docker ps | grep echo"'
-```
-
----
-
-## Summary
-
-| Component | Location | Port | Status |
-|-----------|----------|------|--------|
-| **Broker** | echo.grid.local (LXC 119) | 8080 | Running |
-| **Worker** | gaming-pc Docker | 9091 | Running |
-| **Database** | postgres.grid.local | 5432 | Connected |
-| **Speaches** | gaming-pc Docker | 9000 | Running |
-| **Alloy** | echo LXC | 12345 | Shipping metrics + logs |
-| **Prometheus** | 10.0.0.30 | 9090 | Scraping broker |
-| **Loki** | 10.0.0.30 | 3100 | Receiving logs |
+- `echo_worker_jobs_processed_total` - Jobs processed
+- `echo_worker_job_duration_seconds` - Job processing time
+- `echo_worker_transcription_duration_seconds` - Transcription time
+- `echo_worker_diarization_duration_seconds` - Diarization time
