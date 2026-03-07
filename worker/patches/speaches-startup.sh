@@ -131,9 +131,10 @@ parse_hf_progress() {
     local model_id="$2"
     
     # Look for lines like: "Fetching 5 files:  60%|██████    | 3/5 [00:43<00:32, 16.18s/it]"
-    # Extract the most recent progress line
+    # tqdm outputs these with carriage returns, but in non-TTY mode they become separate lines
+    # Also look for partial matches with [A escape codes
     local progress_line
-    progress_line=$(grep -a "Fetching.*files:" "$log_file" 2>/dev/null | tail -1)
+    progress_line=$(grep -aoE "Fetching [0-9]+ files:[^]]*\]" "$log_file" 2>/dev/null | tail -1)
     
     if [ -n "$progress_line" ]; then
         # Extract percentage (e.g., "60%")
@@ -142,7 +143,7 @@ parse_hf_progress() {
         
         # Extract files progress (e.g., "3/5")
         local files
-        files=$(echo "$progress_line" | grep -oE '[0-9]+/[0-9]+' | head -1)
+        files=$(echo "$progress_line" | grep -oE '\| [0-9]+/[0-9]+' | grep -oE '[0-9]+/[0-9]+' | head -1)
         
         if [ -n "$pct" ] && [ -n "$files" ]; then
             echo "${files}|${pct}"
@@ -151,6 +152,53 @@ parse_hf_progress() {
     fi
     
     return 1
+}
+
+# Background process that monitors log and updates status file with download progress
+start_progress_monitor() {
+    local model_id="$1"
+    local model_index="$2"
+    
+    (
+        while true; do
+            sleep 1
+            if [ ! -f "$SPEACHES_LOG" ]; then
+                continue
+            fi
+            
+            local progress_info
+            progress_info=$(parse_hf_progress "$SPEACHES_LOG" "$model_id")
+            
+            if [ -n "$progress_info" ]; then
+                local files_progress="${progress_info%%|*}"
+                local pct="${progress_info##*|}"
+                local files_done="${files_progress%%/*}"
+                local files_total="${files_progress##*/}"
+                
+                # Write directly to status file (atomic via temp file)
+                cat > "${STATUS_FILE}.tmp" << EOF
+{
+  "status": "initializing",
+  "step": "downloading",
+  "message": "Downloading $model_id: ${pct}% (${files_progress} files)",
+  "models": {
+    "total": $TOTAL_MODELS,
+    "completed": $((model_index - 1)),
+    "current": "$model_id"
+  },
+  "download": {
+    "percent": $pct,
+    "files_done": $files_done,
+    "files_total": $files_total
+  },
+  "error": null
+}
+EOF
+                mv "${STATUS_FILE}.tmp" "$STATUS_FILE" 2>/dev/null
+            fi
+        done
+    ) &
+    echo $!
 }
 
 download_model() {
@@ -165,50 +213,39 @@ download_model() {
     
     update_status "initializing" "downloading" "Downloading model: $model_id (starting...)" "$((model_index - 1))" "$model_id"
     
-    # Trigger download via API in background
+    # Clear log for fresh progress tracking
+    > "$SPEACHES_LOG.progress"
+    
+    # Start background progress monitor
+    local monitor_pid
+    monitor_pid=$(start_progress_monitor "$model_id" "$model_index")
+    
+    # Trigger download via API (this blocks until complete in speaches)
     curl -sf -X POST "http://localhost:$SPEACHES_PORT/v1/models/$model_id" > /dev/null 2>&1 &
     local curl_pid=$!
     
-    # Wait for model to appear in cache, polling for progress
+    # Wait for download to complete
     local waited=0
     local last_error=""
-    while ! check_model_cached "$model_id" && [ $waited -lt 1800 ]; do
-        sleep 2
-        waited=$((waited + 2))
+    while kill -0 $curl_pid 2>/dev/null && [ $waited -lt 1800 ]; do
+        sleep 1
+        waited=$((waited + 1))
         
-        # Check if curl finished
-        if ! kill -0 $curl_pid 2>/dev/null; then
-            # curl finished, check if model appeared
-            if check_model_cached "$model_id"; then
-                break
+        # Update status with elapsed time if no progress detected
+        if [ $((waited % 5)) -eq 0 ]; then
+            local progress_info
+            progress_info=$(parse_hf_progress "$SPEACHES_LOG" "$model_id")
+            if [ -z "$progress_info" ]; then
+                update_status "initializing" "downloading" "Downloading $model_id... (${waited}s elapsed)" "$((model_index - 1))" "$model_id"
             fi
-            # Small delay to let files settle
-            sleep 1
-            if check_model_cached "$model_id"; then
-                break
-            fi
-            # Check for errors in speaches log
-            last_error=$(grep -iE "error|failed|exception|401|403|404" "$SPEACHES_LOG" 2>/dev/null | tail -1)
-            if [ -n "$last_error" ]; then
-                update_status "error" "download_failed" "Download failed for $model_id" "$((model_index - 1))" "$model_id" "$last_error"
-                return 1
-            fi
-        fi
-        
-        # Parse progress from speaches log file
-        local progress_info
-        progress_info=$(parse_hf_progress "$SPEACHES_LOG" "$model_id")
-        
-        if [ -n "$progress_info" ]; then
-            local files_progress="${progress_info%%|*}"
-            local pct="${progress_info##*|}"
-            update_status_with_progress "initializing" "downloading" \
-                "Downloading $model_id: ${pct}% (${files_progress} files, ${waited}s)" \
-                "$((model_index - 1))" "$model_id" "$pct" "$files_progress"
-        else
-            update_status "initializing" "downloading" "Downloading $model_id... (${waited}s elapsed)" "$((model_index - 1))" "$model_id"
         fi
     done
+    
+    # Kill progress monitor
+    kill $monitor_pid 2>/dev/null || true
+    
+    # Small delay for filesystem sync
+    sleep 1
     
     local end_time=$(date +%s)
     local duration=$((end_time - start_time))
@@ -218,7 +255,7 @@ download_model() {
             "Model downloaded: $model_id (${duration}s)" "$model_index" "$model_id" "100" ""
         return 0
     else
-        # Timeout or other failure
+        # Check for errors in speaches log
         last_error=$(grep -iE "error|failed|exception|401|403|404" "$SPEACHES_LOG" 2>/dev/null | tail -1)
         if [ -n "$last_error" ]; then
             update_status "error" "download_failed" "Download failed for $model_id" "$model_index" "$model_id" "$last_error"
