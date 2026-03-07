@@ -33,6 +33,7 @@ class ProgressListener:
         self._conn: Connection | None = None  # type: ignore[type-arg]
         self._running = False
         self._task: asyncio.Task | None = None  # type: ignore[type-arg]
+        self._write_lock = asyncio.Lock()  # Serialize DB writes
 
     async def start(self) -> None:
         """Start listening for progress notifications."""
@@ -82,13 +83,20 @@ class ProgressListener:
         """Process a progress notification and update the database."""
         try:
             data = json.loads(payload)
-            job_id = data.get("job_id")
+            job_id_raw = data.get("job_id")
             stage = data.get("stage")
             percent = data.get("percent", 0)
             message = data.get("message", "")
 
-            if not job_id or not stage:
+            if not job_id_raw or not stage:
                 logger.warning("Invalid progress payload", payload=payload)
+                return
+
+            # Convert job_id to int (worker sends it as string)
+            try:
+                job_id = int(job_id_raw)
+            except (ValueError, TypeError):
+                logger.warning("Invalid job_id in progress payload", job_id=job_id_raw)
                 return
 
             logger.info(
@@ -99,22 +107,24 @@ class ProgressListener:
             )
 
             # Update job_progress table (upsert)
+            # Use lock to serialize writes - asyncpg connection doesn't support concurrent operations
             if self._conn:
-                await self._conn.execute(
-                    """
-                    INSERT INTO job_progress (job_id, stage, percent, message, updated_at)
-                    VALUES ($1, $2, $3, $4, NOW())
-                    ON CONFLICT (job_id) DO UPDATE SET
-                        stage = EXCLUDED.stage,
-                        percent = EXCLUDED.percent,
-                        message = EXCLUDED.message,
-                        updated_at = NOW()
-                    """,
-                    job_id,
-                    stage,
-                    percent,
-                    message,
-                )
+                async with self._write_lock:
+                    await self._conn.execute(
+                        """
+                        INSERT INTO job_progress (job_id, stage, percent, message, updated_at)
+                        VALUES ($1, $2, $3, $4, NOW())
+                        ON CONFLICT (job_id) DO UPDATE SET
+                            stage = EXCLUDED.stage,
+                            percent = EXCLUDED.percent,
+                            message = EXCLUDED.message,
+                            updated_at = NOW()
+                        """,
+                        job_id,
+                        stage,
+                        percent,
+                        message,
+                    )
 
         except json.JSONDecodeError:
             logger.warning("Invalid JSON in progress payload", payload=payload)

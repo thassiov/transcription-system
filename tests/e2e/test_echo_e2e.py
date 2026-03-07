@@ -192,11 +192,12 @@ class TestHealthEndpoints:
         assert data["status"] == "healthy"
 
     def test_speaches_health(self, stack_available, http_client):
-        """Test mock speaches health endpoint."""
+        """Test speaches health endpoint."""
         response = http_client.get(f"{SPEACHES_URL}/health")
         assert response.status_code == 200
         data = response.json()
-        assert data["status"] == "ok"
+        # Real Speaches returns {"message": "OK"}, mock returns {"status": "ok"}
+        assert data.get("status") == "ok" or data.get("message") == "OK"
 
 
 class TestUploadEndpoint:
