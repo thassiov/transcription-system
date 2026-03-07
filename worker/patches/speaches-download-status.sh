@@ -176,14 +176,45 @@ echo "[patch] Created routers/downloads.py"
 
 # 3. Patch main.py to include the new router
 MAIN_PY="$SPEACHES_SRC/main.py"
-if ! grep -q "from speaches.routers import downloads" "$MAIN_PY"; then
-    # Add import after other router imports
-    sed -i '/from speaches.routers import models/a from speaches.routers import downloads' "$MAIN_PY"
-    
-    # Add router include after models router
-    sed -i '/app.include_router(models.router)/a \    app.include_router(downloads.router)' "$MAIN_PY"
-    
-    echo "[patch] Added downloads router to main.py"
+if ! grep -q "downloads" "$MAIN_PY"; then
+    # Use Python for reliable patching
+    python3 - "$MAIN_PY" << 'PYPATCH'
+import sys
+
+main_py = sys.argv[1]
+
+with open(main_py, "r") as f:
+    content = f.read()
+
+# Add import after the models import block
+import_line = "from speaches.routers.downloads import router as downloads_router"
+# Find the models import and add after it
+if "from speaches.routers.models import" in content:
+    content = content.replace(
+        "from speaches.routers.models import (\n    router as models_router,\n)",
+        "from speaches.routers.models import (\n    router as models_router,\n)\n" + import_line
+    )
+else:
+    # Fallback: add after all imports
+    lines = content.split("\n")
+    for i, line in enumerate(lines):
+        if line.startswith("from speaches.routers.") and i + 1 < len(lines) and not lines[i+1].startswith("from speaches"):
+            lines.insert(i + 1, import_line)
+            break
+    content = "\n".join(lines)
+
+# Add router include after models_router include
+if "app.include_router(models_router" in content:
+    content = content.replace(
+        "app.include_router(models_router, dependencies=http_dependencies)",
+        "app.include_router(models_router, dependencies=http_dependencies)\n    app.include_router(downloads_router)"
+    )
+
+with open(main_py, "w") as f:
+    f.write(content)
+
+print("[patch] Added downloads router to main.py")
+PYPATCH
 else
     echo "[patch] Downloads router already in main.py"
 fi
@@ -200,36 +231,97 @@ patch_executor() {
         return
     fi
     
-    # Add import at top
-    sed -i '1s/^/from speaches.download_tracker import get_tracker\n/' "$file"
+    # Use Python to safely patch the file (handles __future__ imports correctly)
+    python3 - "$file" "$name" << 'PYPATCH'
+import sys
+
+file_path = sys.argv[1]
+name = sys.argv[2]
+
+# Read the file
+with open(file_path, "r") as f:
+    lines = f.readlines()
+
+# Find the right place to add the import (after __future__ and docstrings)
+import_line_idx = 0
+for i, line in enumerate(lines):
+    stripped = line.strip()
+    # Skip empty lines, comments, docstrings, and __future__ imports
+    if stripped.startswith('"""') or stripped.startswith("'''"):
+        # Skip multiline docstring
+        if stripped.count('"""') == 1 or stripped.count("'''") == 1:
+            quote = '"""' if '"""' in stripped else "'''"
+            for j in range(i + 1, len(lines)):
+                if quote in lines[j]:
+                    import_line_idx = j + 1
+                    break
+        else:
+            import_line_idx = i + 1
+    elif stripped.startswith("from __future__"):
+        import_line_idx = i + 1
+    elif stripped.startswith("import ") or stripped.startswith("from "):
+        # Found first regular import, insert before it
+        import_line_idx = i
+        break
+    elif stripped and not stripped.startswith("#"):
+        # Found non-import code
+        break
+
+# Check if already patched
+already_patched = any("from speaches.download_tracker import get_tracker" in line for line in lines)
+if already_patched:
+    print(f"[patch] {name} already patched (import)")
+    sys.exit(0)
+
+# Insert our import
+lines.insert(import_line_idx, "from speaches.download_tracker import get_tracker\n")
+
+# Now find and wrap snapshot_download
+new_lines = []
+i = 0
+patched = False
+
+while i < len(lines):
+    line = lines[i]
     
-    # Find and wrap snapshot_download call
-    # This is tricky - we need to add tracking before/after the call
+    # Look for the snapshot_download assignment line
+    if "_model_repo_path_str = huggingface_hub.snapshot_download(" in line and not patched:
+        # Get the indentation
+        indent = len(line) - len(line.lstrip())
+        base_indent = " " * indent
+        
+        # Add tracker.start_download before
+        new_lines.append(f"{base_indent}tracker = get_tracker()\n")
+        new_lines.append(f"{base_indent}tracker.start_download(model_id)\n")
+        new_lines.append(f"{base_indent}try:\n")
+        
+        # Add the original line(s) with extra indentation
+        # Handle multiline call
+        new_lines.append(" " * 4 + line)
+        
+        # Check if the call continues on multiple lines (no closing paren)
+        while i < len(lines) - 1 and ")" not in lines[i]:
+            i += 1
+            new_lines.append(" " * 4 + lines[i])
+        
+        # Add finally block
+        new_lines.append(f"{base_indent}finally:\n")
+        new_lines.append(f"{base_indent}    tracker.finish_download()\n")
+        
+        patched = True
+    else:
+        new_lines.append(line)
     
-    python3 << PYPATCH
-import re
+    i += 1
 
-with open("$file", "r") as f:
-    content = f.read()
+# Write back
+with open(file_path, "w") as f:
+    f.writelines(new_lines)
 
-# Find the download_model_files method and wrap the snapshot_download call
-# Pattern: look for snapshot_download call and wrap it
-
-# Add tracker calls around snapshot_download
-pattern = r'(_model_repo_path_str = huggingface_hub\.snapshot_download\([^)]+\))'
-replacement = '''tracker = get_tracker()
-        tracker.start_download(model_id)
-        try:
-            \\1
-        finally:
-            tracker.finish_download()'''
-
-content = re.sub(pattern, replacement, content)
-
-with open("$file", "w") as f:
-    f.write(content)
-
-print(f"[patch] Wrapped snapshot_download in $name")
+if patched:
+    print(f"[patch] Wrapped snapshot_download in {name}")
+else:
+    print(f"[patch] Added import to {name} (no snapshot_download found)")
 PYPATCH
 }
 
