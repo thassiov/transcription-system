@@ -87,7 +87,9 @@ async def process_job(
         ) -> None:
             """Handle streaming progress events from Speaches."""
             if total_segments > 0:
-                percent = min(100, int((segment_index / total_segments) * 100))
+                # Cap at 95% during streaming - the remaining 5% is for fetching
+                # the full transcription with timestamps (second API call)
+                percent = min(95, int((segment_index / total_segments) * 95))
                 await progress.transcribing(
                     percent,
                     f"Transcribing: segment {segment_index}/{total_segments}",
@@ -101,6 +103,7 @@ async def process_job(
             )
         except SpeachesError as e:
             raise TranscriptionError(f"Transcription failed: {e}") from e
+        # Now report 100% after full transcription with timestamps is fetched
         await progress.transcribing(100)
 
         # 3. Diarize if requested
