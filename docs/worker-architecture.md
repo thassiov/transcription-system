@@ -58,8 +58,8 @@ The Worker is responsible for transcribing audio/video files using WhisperX with
 │          │             │                               │   stage     │   │  │
 │          │             │                               └──────┬──────┘   │  │
 │          │             │                                      │          │  │
-│          │             │                               pyannote/         │  │
-│          │             │                               assign_speakers() │  │
+│          │             │                               speaches/         │  │
+│          │             │                               diarize()         │  │
 │          │             └──────────────────────────────────────┼──────────┘  │
 │          │                                                    │              │
 │          ▼                                                    ▼              │
@@ -87,7 +87,7 @@ The Worker is responsible for transcribing audio/video files using WhisperX with
 | 5 | **Load audio** | `processing` | `loading` | `whisperx.load_audio()` - decode to 16kHz PCM |
 | 6 | **Transcribe** | `processing` | `transcribing` | `model.transcribe()` - Whisper inference on GPU |
 | 7 | **Align** | `processing` | `aligning` | `whisperx.align()` - word-level timestamps (optional) |
-| 8 | **Diarize** | `processing` | `diarizing` | `pyannote` speaker identification (optional) |
+| 8 | **Diarize** | `processing` | `diarizing` | Speaches speaker diarization (optional) |
 | 9 | **Build response** | `processing` | - | Assemble segments, speakers, full text |
 | 10 | **Return result** | `idle` | - | JSON response with transcription |
 | 11 | **Cleanup** | `idle` | - | Delete temp file, release semaphore |
@@ -144,7 +144,7 @@ The Worker is responsible for transcribing audio/video files using WhisperX with
 | `loading` | Decoding audio file to 16kHz PCM |
 | `transcribing` | Whisper model inference |
 | `aligning` | Word-level timestamp alignment |
-| `diarizing` | Speaker identification via pyannote |
+| `diarizing` | Speaker identification via Speaches |
 
 ---
 
@@ -277,7 +277,7 @@ Recent transcription errors (last 100).
 | `WHISPER_MODEL` | `small` | WhisperX model size (`tiny`, `base`, `small`, `medium`) |
 | `WHISPER_BATCH_SIZE` | `4` | Batch size for transcription (reduce if OOM) |
 | `WHISPER_MODEL_TTL` | `300` | Seconds to keep model loaded after last use |
-| `HF_TOKEN` | - | HuggingFace token for pyannote diarization |
+| `ECHO_WORKER_SPEACHES_URL` | - | Speaches server URL for transcription/diarization |
 | `METRICS_FILE` | `/data/metrics.json` | Persistent metrics storage |
 | `ERRORS_FILE` | `/data/errors.json` | Persistent error log |
 

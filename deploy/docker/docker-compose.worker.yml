@@ -59,9 +59,15 @@ services:
   # OpenAI-compatible Whisper API using faster-whisper.
   # Also provides speaker diarization via onnx-diarization.
   #
-  # PATCHES applied at startup via entrypoint:
-  # 1. speaches-vad-params.sh: Expose VAD options, emit transcription progress
-  # 2. speaches-diarization-progress.sh: Emit diarization phase progress logs
+  # Models (all public, no HuggingFace auth required):
+  # - Systran/faster-whisper-small (transcription)
+  # - Wespeaker/wespeaker-voxceleb-resnet34-LM (speaker embedding)
+  # - fedirz/segmentation_community_1 (speaker segmentation)
+  #
+  # Startup script:
+  # 1. Downloads required models if not cached
+  # 2. Applies streaming patches (SegmentEvent/DoneEvent)
+  # 3. Starts speaches server
   # -------------------------------------------------------------------------
   speaches:
     image: ghcr.io/speaches-ai/speaches:0.9.0-rc.3-cuda-12.4.1
@@ -72,14 +78,8 @@ services:
       - WHISPER__COMPUTE_TYPE=float16
     volumes:
       - hf_cache:/home/ubuntu/.cache/huggingface/hub
-      - ./patches/speaches-vad-params.sh:/patches/speaches-vad-params.sh:ro
-      - ./patches/speaches-diarization-progress.sh:/patches/speaches-diarization-progress.sh:ro
-    command: >
-      bash -c "
-        /patches/speaches-vad-params.sh &&
-        /patches/speaches-diarization-progress.sh &&
-        exec uvicorn --factory speaches.main:create_app --host 0.0.0.0 --port 8000
-      "
+      - ./patches:/patches:ro
+    entrypoint: ["/bin/bash", "/patches/speaches-startup.sh"]
     deploy:
       resources:
         reservations:
@@ -93,7 +93,7 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 120s
+      start_period: 180s
 
 volumes:
   hf_cache:

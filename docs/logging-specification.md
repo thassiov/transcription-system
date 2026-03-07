@@ -483,7 +483,7 @@ Every log message includes these base fields:
   "job_id": "550e8400-e29b-41d4-a716-446655440000",
   "stage": "diarizing",
   "audio_duration_seconds": 1847.5,
-  "diarization_model": "pyannote/speaker-diarization-3.1",
+  "diarization_model": "onnx-diarization",
   "gpu": {
     "vram_free_mb": 1400,
     "vram_used_mb": 2696
@@ -491,7 +491,7 @@ Every log message includes these base fields:
 }
 ```
 
-**Progress during diarization** (pyannote provides step-based hooks, not percentage):
+**Progress during diarization** (Speaches provides step-based hooks, not percentage):
 
 ```json
 {

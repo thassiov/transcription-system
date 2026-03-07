@@ -81,19 +81,7 @@ git clone https://github.com/youruser/transcription-system.git
 cd transcription-system\whisper-server
 ```
 
-### Step 7: Configure HuggingFace token (for speaker diarization)
-
-1. Create account: https://huggingface.co
-2. Get token: https://huggingface.co/settings/tokens
-3. Accept model terms: https://huggingface.co/pyannote/speaker-diarization-3.1
-
-Create `.env` file in the whisper-server folder:
-
-```
-HF_TOKEN=hf_your_token_here
-```
-
-### Step 8: Build and run
+### Step 7: Build and run
 
 ```powershell
 cd C:\whisper-server
@@ -108,7 +96,7 @@ docker compose up -d
 docker compose logs -f
 ```
 
-### Step 9: Verify it's working
+### Step 8: Verify it's working
 
 ```powershell
 curl http://localhost:9000/health
@@ -125,7 +113,7 @@ Should return:
 }
 ```
 
-### Step 10: Configure Windows Firewall
+### Step 9: Configure Windows Firewall
 
 Allow other machines on your LAN to reach port 9000:
 
@@ -134,7 +122,7 @@ Allow other machines on your LAN to reach port 9000:
 netsh advfirewall firewall add rule name="Whisper Server" dir=in action=allow protocol=tcp localport=9000
 ```
 
-### Step 11: Get your PC's IP address
+### Step 10: Get your PC's IP address
 
 ```powershell
 ipconfig

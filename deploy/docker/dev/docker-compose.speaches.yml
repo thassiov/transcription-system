@@ -3,7 +3,12 @@
 # Runs Speaches on gaming-pc with port exposed for development/testing.
 # Use this when running worker locally on portus.
 #
-# Deploy to gaming-pc: ~/echo/docker-compose.speaches.yml
+# Features:
+# - Auto-downloads required models on first start (whisper, wespeaker, segmentation)
+# - Auto-applies streaming patches (SegmentEvent/DoneEvent)
+# - Models cached in Docker volume (persist across restarts)
+#
+# Deploy to gaming-pc: ~/echo/
 #
 # Usage (from portus):
 #   # Sync files to gaming-pc
@@ -14,23 +19,17 @@
 #     cp /mnt/c/tmp/docker-compose.speaches.yml ~/echo/ &&
 #     cp /mnt/c/tmp/*.sh ~/echo/patches/"'
 #
-#   # Start Speaches
+#   # Start Speaches (models download automatically on first run)
 #   ssh 'thassio victor'@10.0.0.158 'wsl -d Ubuntu -e bash -lc "
 #     cd ~/echo && docker compose -f docker-compose.speaches.yml up -d"'
-#
-#   # Apply patches and restart
-#   ssh 'thassio victor'@10.0.0.158 'wsl -d Ubuntu -e bash -lc "
-#     docker cp ~/echo/patches/speaches-vad-params.sh speaches:/tmp/ &&
-#     docker exec speaches bash /tmp/speaches-vad-params.sh &&
-#     docker restart speaches"'
 #
 #   # Verify from portus
 #   curl http://10.0.0.158:8000/health
 #
-#   # Download required models (run once)
-#   curl -X POST http://10.0.0.158:8000/v1/models/Systran/faster-whisper-small
-#   curl -X POST http://10.0.0.158:8000/v1/models/Wespeaker/wespeaker-voxceleb-resnet34-LM
-#   curl -X POST http://10.0.0.158:8000/v1/models/fedirz/segmentation_community_1
+# Required models (auto-downloaded by startup script):
+# - Systran/faster-whisper-small (whisper, configurable via WHISPER__MODEL)
+# - Wespeaker/wespeaker-voxceleb-resnet34-LM (speaker embedding, public CC-BY-4.0)
+# - fedirz/segmentation_community_1 (speaker segmentation, public MIT)
 #
 # See also:
 #   - deploy/docker/docker-compose.worker.yml - Production (worker + speaches)
@@ -48,6 +47,8 @@ services:
       - WHISPER__COMPUTE_TYPE=float16
     volumes:
       - hf_cache:/home/ubuntu/.cache/huggingface/hub
+      - ./patches:/patches:ro  # Mount patches for startup script
+    entrypoint: ["/bin/bash", "/patches/speaches-startup.sh"]
     deploy:
       resources:
         reservations:
@@ -61,7 +62,7 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 120s
+      start_period: 180s  # Longer start period for model downloads
 
 volumes:
   hf_cache:

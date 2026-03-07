@@ -45,32 +45,23 @@ Automatic transcription of meeting recordings with speaker diarization.
    install.bat
    ```
 
-4. **Setup HuggingFace token** (for speaker diarization)
-   - Create account: https://huggingface.co
-   - Get token: https://huggingface.co/settings/tokens
-   - Accept terms: https://huggingface.co/pyannote/speaker-diarization-3.1
-   - Edit `.env`:
-     ```
-     HF_TOKEN=hf_your_token_here
-     ```
-
-5. **Start the server**
+4. **Start the server**
    ```powershell
    run.bat
    ```
 
-6. **Test it**
+5. **Test it**
    ```powershell
    curl http://localhost:9000/health
    ```
 
-7. **(Optional) Install as Windows service**
+6. **(Optional) Install as Windows service**
    ```powershell
    # Run as Administrator
    install-service.bat
    ```
 
-8. **Configure Windows Firewall**
+7. **Configure Windows Firewall**
    - Allow port 9000 through firewall for LAN access
    ```powershell
    # Run as Administrator
@@ -272,8 +263,8 @@ With GTX 1650 (4GB) + WhisperX small model:
 - Reduce `BATCH_SIZE` to 4
 
 ### Diarization not working
-- Check HF_TOKEN in `.env`
-- Accept terms at https://huggingface.co/pyannote/speaker-diarization-3.1
+- Check Speaches logs for model download errors
+- Verify GPU is available: `docker exec speaches nvidia-smi`
 
 ### Files not being detected
 - Check mount: `ls /mnt/copyparty/meetings`

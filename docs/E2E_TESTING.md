@@ -44,10 +44,8 @@ echo/
 │   ├── Dockerfile.orchestrator  # Test orchestrator image
 │   ├── config/test-config.yaml  # Orchestrator config for tests
 │   ├── mocks/
-│   │   ├── mock_speaches.py     # Mock STT service
-│   │   ├── mock_pyannote.py     # Mock diarization service
-│   │   ├── Dockerfile.speaches
-│   │   └── Dockerfile.pyannote
+│   │   ├── mock_speaches.py     # Mock STT + diarization service
+│   │   └── Dockerfile.speaches
 │   ├── test_e2e_scenarios.py    # Comprehensive E2E tests (33 tests)
 │   ├── test_e2e.py              # Basic E2E tests
 │   ├── test_integration.py      # Worker API tests
@@ -147,8 +145,7 @@ conn.close()
 |---------|------|-------------|
 | orchestrator | 8180 | File watcher + dashboard |
 | worker | 9100 | GPU worker coordinator |
-| mock-speaches | 8100 | Mock Whisper STT |
-| mock-pyannote | 5100 | Mock speaker diarization |
+| mock-speaches | 8100 | Mock STT + diarization |
 | postgres | 5433 | Job queue database |
 
 ## Key Fixtures

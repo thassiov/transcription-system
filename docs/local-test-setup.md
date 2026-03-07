@@ -127,14 +127,12 @@ ssh -i ~/.ssh/id_rsa 'thassio victor'@10.0.0.158 \
   'wsl -d Ubuntu -e bash -lc "cd ~/echo && docker compose -f docker-compose.speaches.yml up -d"'
 ```
 
-Apply patches and restart:
+The startup script will automatically:
+1. Download required models (whisper, wespeaker, segmentation) if not already cached
+2. Apply streaming patches (SegmentEvent/DoneEvent)
+3. Start the Speaches server
 
-```bash
-ssh -i ~/.ssh/id_rsa 'thassio victor'@10.0.0.158 'wsl -d Ubuntu -e bash -lc "
-  docker cp ~/echo/patches/speaches-vad-params.sh speaches:/tmp/ &&
-  docker exec speaches bash /tmp/speaches-vad-params.sh &&
-  docker restart speaches"'
-```
+First startup takes longer due to model downloads (~2-3 minutes). Subsequent starts are fast since models are cached in the Docker volume.
 
 Verify Speaches is running:
 ```bash

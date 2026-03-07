@@ -20,7 +20,7 @@ Echo is a distributed audio transcription system with speaker diarization. It co
 | **Broker** | REST API, file storage, job management | FastAPI, asyncpg |
 | **PostgreSQL** | Job queue, metadata, progress tracking | PostgreSQL + pgqueuer |
 | **Worker** | Job processing, transcription orchestration | Python, pgqueuer |
-| **Speaches** | Speech-to-text, speaker diarization | faster-whisper, pyannote |
+| **Speaches** | Speech-to-text, speaker diarization | faster-whisper, onnx-diarization |
 
 ---
 
