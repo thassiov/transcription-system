@@ -224,6 +224,115 @@ class TestProcessJob:
         assert result["speakers"] == []
 
     @pytest.mark.asyncio
+    async def test_diarization_progress_callback(
+        self,
+        tmp_path: Path,
+        mock_broker: AsyncMock,
+        mock_speaches: AsyncMock,
+        mock_progress: AsyncMock,
+        options: dict,
+    ) -> None:
+        """Test that diarization progress callback reports phase messages."""
+        # Capture the progress_callback passed to diarize()
+        captured_callback = None
+
+        async def capture_diarize(audio_path, progress_callback=None):
+            nonlocal captured_callback
+            captured_callback = progress_callback
+            # Simulate calling the callback with different phases
+            if progress_callback:
+                await progress_callback("segmentation", "start", 0)
+                await progress_callback("segmentation", "complete", 25)
+                await progress_callback("embedding", "start", 25)
+                await progress_callback("embedding", "complete", 50)
+            return [{"start": 0.0, "end": 5.0, "speaker": "SPEAKER_00"}]
+
+        mock_speaches.diarize = capture_diarize
+
+        await process_job(
+            job_id="test-job-123",
+            file_id="test-file-456",
+            options=options,
+            broker=mock_broker,
+            speaches=mock_speaches,
+            progress=mock_progress,
+            temp_dir=tmp_path,
+        )
+
+        # Verify callback was passed
+        assert captured_callback is not None
+
+        # Verify diarizing was called with appropriate messages
+        diarizing_calls = mock_progress.diarizing.call_args_list
+        assert len(diarizing_calls) >= 4  # At least 4 phase updates
+
+        # Check that phase names were translated
+        # First call should be "Analyzing speech patterns" (segmentation start)
+        first_call = diarizing_calls[0]
+        assert first_call[0][0] == 0  # percent
+        assert "Analyzing speech patterns" in first_call[0][1]  # message
+
+        # Check that "complete" status appends "(done)"
+        second_call = diarizing_calls[1]
+        assert second_call[0][0] == 25  # percent
+        assert "(done)" in second_call[0][1]
+
+    @pytest.mark.asyncio
+    async def test_transcription_progress_callback(
+        self,
+        tmp_path: Path,
+        mock_broker: AsyncMock,
+        mock_speaches: AsyncMock,
+        mock_progress: AsyncMock,
+        options: dict,
+    ) -> None:
+        """Test that transcription progress callback reports segment progress."""
+        # Capture the progress_callback passed to transcribe_streaming()
+        captured_callback = None
+
+        async def capture_transcribe(audio_path, language=None, progress_callback=None):
+            nonlocal captured_callback
+            captured_callback = progress_callback
+            # Simulate calling the callback for 3 segments
+            if progress_callback:
+                await progress_callback(0, 3, 1.0)  # segment 0 of 3
+                await progress_callback(1, 3, 2.0)  # segment 1 of 3
+                await progress_callback(2, 3, 3.0)  # segment 2 of 3
+            return {
+                "segments": [{"start": 0.0, "end": 3.0, "text": "Hello"}],
+                "words": [{"word": "Hello", "start": 0.0, "end": 0.5}],
+                "language": "en",
+                "duration": 3.0,
+            }
+
+        mock_speaches.transcribe_streaming = capture_transcribe
+
+        await process_job(
+            job_id="test-job-123",
+            file_id="test-file-456",
+            options=options,
+            broker=mock_broker,
+            speaches=mock_speaches,
+            progress=mock_progress,
+            temp_dir=tmp_path,
+        )
+
+        # Verify callback was passed
+        assert captured_callback is not None
+
+        # Verify transcribing was called with segment progress
+        transcribing_calls = mock_progress.transcribing.call_args_list
+        # Should have at least: initial 0%, 3 segment updates, final 100%
+        assert len(transcribing_calls) >= 2
+
+        # Check segment progress messages include segment info
+        # Find a call with segment info (not 0% or 100%)
+        segment_calls = [c for c in transcribing_calls if 0 < c[0][0] < 100]
+        if segment_calls:
+            _, message = segment_calls[0][0]
+            assert "segment" in message.lower()
+
+    @pytest.mark.asyncio
     async def test_upload_failure(
         self,
         tmp_path: Path,

@@ -634,9 +634,13 @@ class TestStreamingTranscription:
     Speaches due to differences in API behavior.
     """
 
-    @pytest.mark.skip(reason="Mock-only test: real Speaches has different streaming format")
     def test_mock_speaches_streaming_endpoint(self, stack_available, http_client, sample_audio):
-        """Test that mock Speaches supports streaming transcription."""
+        """Test that mock Speaches supports streaming transcription.
+
+        Mock speaches emits:
+        - transcript.segment: Full segment with id, start, end, text, words
+        - transcript.done: Final metadata with full text, language, duration
+        """
         # Direct test of mock's streaming capability
         files = {"file": ("test-stream.wav", sample_audio, "audio/wav")}
         data = {"stream": "true"}
@@ -660,20 +664,77 @@ class TestStreamingTranscription:
                 except json.JSONDecodeError:
                     pass
 
-        # Should have progress events
-        progress_events = [e for e in events if e.get("type") == "transcript.progress"]
-        assert len(progress_events) >= 1
+        # Should have segment events (new format)
+        segment_events = [e for e in events if e.get("type") == "transcript.segment"]
+        assert len(segment_events) >= 1
 
-        # Should have completion event
-        done_events = [e for e in events if e.get("type") == "transcript.text.done"]
+        # Each segment event should have proper structure
+        for seg_event in segment_events:
+            assert "index" in seg_event
+            assert "total" in seg_event
+            assert "segment" in seg_event
+            segment = seg_event["segment"]
+            assert "start" in segment
+            assert "end" in segment
+            assert "text" in segment
+
+        # Should have completion event (new format)
+        done_events = [e for e in events if e.get("type") == "transcript.done"]
         assert len(done_events) == 1
+        done = done_events[0]
+        assert "text" in done
+        assert "language" in done
+        assert "duration" in done
 
-    @pytest.mark.skip(
-        reason="Mock-only test: real Speaches returns no speakers for tiny test files"
-    )
-    def test_mock_speaches_diarization_endpoint(self, stack_available, http_client, sample_audio):
-        """Test that mock Speaches supports diarization."""
-        files = {"file": ("test-diarize-mock.wav", sample_audio, "audio/wav")}
+    def test_mock_speaches_streaming_diarization(self, stack_available, http_client, sample_audio):
+        """Test that mock Speaches supports streaming diarization.
+
+        Mock speaches emits:
+        - diarization.phase: Progress through phases with status and percent
+        - diarization.done: Final segments with speaker assignments
+        """
+        files = {"file": ("test-diarize-stream.wav", sample_audio, "audio/wav")}
+        data = {"stream": "true"}
+
+        response = http_client.post(
+            f"{SPEACHES_URL}/v1/audio/diarization",
+            files=files,
+            data=data,
+        )
+
+        assert response.status_code == 200
+        assert response.headers.get("content-type", "").startswith("text/event-stream")
+
+        # Parse SSE events
+        events = []
+        for line in response.text.split("\n"):
+            if line.startswith("data: "):
+                try:
+                    event = json.loads(line[6:])
+                    events.append(event)
+                except json.JSONDecodeError:
+                    pass
+
+        # Should have phase events
+        phase_events = [e for e in events if e.get("type") == "diarization.phase"]
+        assert len(phase_events) >= 4  # At least 4 phases (start + complete for each)
+
+        # Check phase event structure
+        for phase_event in phase_events:
+            assert "phase" in phase_event
+            assert "status" in phase_event
+            assert "percent" in phase_event
+            assert phase_event["status"] in ("start", "complete")
+
+        # Should have done event
+        done_events = [e for e in events if e.get("type") == "diarization.done"]
+        assert len(done_events) == 1
+        done = done_events[0]
+        assert "segments" in done
+
+    def test_mock_speaches_diarization_sync(self, stack_available, http_client, sample_audio):
+        """Test that mock Speaches supports sync diarization."""
+        files = {"file": ("test-diarize-sync.wav", sample_audio, "audio/wav")}
 
         response = http_client.post(
             f"{SPEACHES_URL}/v1/audio/diarization",
@@ -692,3 +753,13 @@ class TestStreamingTranscription:
             assert "end" in segment
             assert "speaker" in segment
             assert segment["speaker"].startswith("SPEAKER_")
+
+    def test_mock_speaches_download_status(self, stack_available, http_client):
+        """Test that mock Speaches supports download status endpoint."""
+        response = http_client.get(f"{SPEACHES_URL}/v1/downloads/status")
+
+        assert response.status_code == 200
+        data = response.json()
+        assert "is_downloading" in data
+        # Mock always reports ready
+        assert data["is_downloading"] is False

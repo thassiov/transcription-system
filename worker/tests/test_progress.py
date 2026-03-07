@@ -147,6 +147,26 @@ class TestStageHelpers:
         assert payload["stage"] == "diarizing"
 
     @pytest.mark.asyncio
+    async def test_diarizing_with_custom_message(
+        self, reporter: ProgressReporter, mock_conn: AsyncMock
+    ) -> None:
+        """Test that diarizing accepts a custom message."""
+        await reporter.diarizing(75, message="Extracting speaker features")
+        payload = extract_payload_from_notify(mock_conn.execute.call_args)
+        assert payload["percent"] == 75
+        assert payload["stage"] == "diarizing"
+        assert payload["message"] == "Extracting speaker features"
+
+    @pytest.mark.asyncio
+    async def test_diarizing_default_message(
+        self, reporter: ProgressReporter, mock_conn: AsyncMock
+    ) -> None:
+        """Test that diarizing has a default message."""
+        await reporter.diarizing(30)
+        payload = extract_payload_from_notify(mock_conn.execute.call_args)
+        assert payload["message"] == "Identifying speakers"
+
+    @pytest.mark.asyncio
     async def test_uploading(self, reporter: ProgressReporter, mock_conn: AsyncMock) -> None:
         """Test uploading helper."""
         await reporter.uploading(50)

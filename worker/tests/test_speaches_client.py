@@ -1,6 +1,448 @@
 """Tests for Speaches client."""
 
-from worker.speaches_client import merge_transcript_with_speakers
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+import pytest
+
+from worker.speaches_client import (
+    SpeachesClient,
+    SpeachesError,
+    merge_transcript_with_speakers,
+)
+
+
+class TestSpeachesClientInit:
+    """Test SpeachesClient initialization."""
+
+    def test_init_defaults(self):
+        """Test default initialization."""
+        client = SpeachesClient("http://localhost:8000")
+        assert client.base_url == "http://localhost:8000"
+        assert client.model == "Systran/faster-whisper-small"
+        assert client.timeout == 3600
+        assert client._client is None
+
+    def test_init_custom_params(self):
+        """Test initialization with custom parameters."""
+        client = SpeachesClient(
+            base_url="http://speaches:9000/",
+            model="openai/whisper-large-v3",
+            timeout=7200,
+        )
+        assert client.base_url == "http://speaches:9000"  # Trailing slash stripped
+        assert client.model == "openai/whisper-large-v3"
+        assert client.timeout == 7200
+
+
+class TestSpeachesClientHealth:
+    """Test health check functionality."""
+
+    @pytest.fixture
+    def client(self):
+        return SpeachesClient("http://localhost:8000")
+
+    @pytest.mark.asyncio
+    async def test_check_health_success(self, client):
+        """Test health check returns True when healthy."""
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+
+        with patch.object(client, "_get_client") as mock_get_client:
+            mock_http = AsyncMock()
+            mock_http.get.return_value = mock_response
+            mock_get_client.return_value = mock_http
+
+            result = await client.check_health()
+            assert result is True
+            mock_http.get.assert_called_once_with("http://localhost:8000/health")
+
+    @pytest.mark.asyncio
+    async def test_check_health_failure(self, client):
+        """Test health check returns False when unhealthy."""
+        mock_response = MagicMock()
+        mock_response.status_code = 500
+
+        with patch.object(client, "_get_client") as mock_get_client:
+            mock_http = AsyncMock()
+            mock_http.get.return_value = mock_response
+            mock_get_client.return_value = mock_http
+
+            result = await client.check_health()
+            assert result is False
+
+    @pytest.mark.asyncio
+    async def test_check_health_connection_error(self, client):
+        """Test health check returns False on connection error."""
+        with patch.object(client, "_get_client") as mock_get_client:
+            mock_http = AsyncMock()
+            mock_http.get.side_effect = httpx.ConnectError("Connection refused")
+            mock_get_client.return_value = mock_http
+
+            result = await client.check_health()
+            assert result is False
+
+
+class TestSpeachesClientInitStatus:
+    """Test initialization status checking."""
+
+    @pytest.fixture
+    def client(self):
+        return SpeachesClient("http://localhost:8000")
+
+    @pytest.mark.asyncio
+    async def test_get_init_status_ready(self, client):
+        """Test status when server is ready."""
+        health_response = MagicMock()
+        health_response.status_code = 200
+
+        status_response = MagicMock()
+        status_response.status_code = 200
+        status_response.json.return_value = {
+            "is_downloading": False,
+            "current_model": None,
+        }
+
+        with patch.object(client, "_get_client") as mock_get_client:
+            mock_http = AsyncMock()
+            mock_http.get.side_effect = [health_response, status_response]
+            mock_get_client.return_value = mock_http
+
+            result = await client.get_init_status()
+            assert result["status"] == "ready"
+            assert "message" in result
+
+    @pytest.mark.asyncio
+    async def test_get_init_status_downloading(self, client):
+        """Test status when models are being downloaded."""
+        health_response = MagicMock()
+        health_response.status_code = 200
+
+        status_response = MagicMock()
+        status_response.status_code = 200
+        status_response.json.return_value = {
+            "is_downloading": True,
+            "current_model": "Systran/faster-whisper-small",
+            "progress": {
+                "percent": 45,
+                "files_done": 2,
+                "files_total": 5,
+            },
+        }
+
+        with patch.object(client, "_get_client") as mock_get_client:
+            mock_http = AsyncMock()
+            mock_http.get.side_effect = [health_response, status_response]
+            mock_get_client.return_value = mock_http
+
+            result = await client.get_init_status()
+            assert result["status"] == "initializing"
+            assert result["download"]["is_downloading"] is True
+            assert result["download"]["current_model"] == "Systran/faster-whisper-small"
+
+    @pytest.mark.asyncio
+    async def test_get_init_status_server_down(self, client):
+        """Test status when server is not responding."""
+        with patch.object(client, "_get_client") as mock_get_client:
+            mock_http = AsyncMock()
+            mock_http.get.side_effect = httpx.ConnectError("Connection refused")
+            mock_get_client.return_value = mock_http
+
+            result = await client.get_init_status()
+            assert result["status"] == "unavailable"
+
+
+class TestSpeachesClientTranscribe:
+    """Test transcription functionality."""
+
+    @pytest.fixture
+    def client(self):
+        return SpeachesClient("http://localhost:8000")
+
+    @pytest.mark.asyncio
+    async def test_transcribe_success(self, client, tmp_path):
+        """Test successful transcription."""
+        # Create a test audio file
+        audio_file = tmp_path / "test.wav"
+        audio_file.write_bytes(b"fake audio data")
+
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.raise_for_status = MagicMock()
+        mock_response.json.return_value = {
+            "text": "Hello world",
+            "segments": [{"id": 0, "text": "Hello world", "start": 0, "end": 1}],
+            "words": [
+                {"word": "Hello", "start": 0, "end": 0.5},
+                {"word": "world", "start": 0.5, "end": 1},
+            ],
+            "language": "en",
+            "duration": 1.0,
+        }
+
+        with patch.object(client, "_get_client") as mock_get_client:
+            mock_http = AsyncMock()
+            mock_http.post.return_value = mock_response
+            mock_get_client.return_value = mock_http
+
+            result = await client.transcribe(audio_file)
+
+            assert result["text"] == "Hello world"
+            assert len(result["words"]) == 2
+            assert result["language"] == "en"
+
+    @pytest.mark.asyncio
+    async def test_transcribe_with_language(self, client, tmp_path):
+        """Test transcription with specific language."""
+        audio_file = tmp_path / "test.wav"
+        audio_file.write_bytes(b"fake audio data")
+
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.raise_for_status = MagicMock()
+        mock_response.json.return_value = {"text": "Bonjour", "language": "fr"}
+
+        with patch.object(client, "_get_client") as mock_get_client:
+            mock_http = AsyncMock()
+            mock_http.post.return_value = mock_response
+            mock_get_client.return_value = mock_http
+
+            result = await client.transcribe(audio_file, language="fr")
+
+            # Check that language was passed in the request
+            call_kwargs = mock_http.post.call_args[1]
+            assert call_kwargs["data"]["language"] == "fr"
+
+    @pytest.mark.asyncio
+    async def test_transcribe_http_error(self, client, tmp_path):
+        """Test transcription handles HTTP errors."""
+        audio_file = tmp_path / "test.wav"
+        audio_file.write_bytes(b"fake audio data")
+
+        mock_response = MagicMock()
+        mock_response.status_code = 500
+        mock_response.raise_for_status.side_effect = httpx.HTTPStatusError(
+            "Server error", request=MagicMock(), response=mock_response
+        )
+
+        with patch.object(client, "_get_client") as mock_get_client:
+            mock_http = AsyncMock()
+            mock_http.post.return_value = mock_response
+            mock_get_client.return_value = mock_http
+
+            with pytest.raises(SpeachesError, match="Transcription failed"):
+                await client.transcribe(audio_file)
+
+
+class TestSpeachesClientTranscribeStreaming:
+    """Test streaming transcription functionality."""
+
+    @pytest.fixture
+    def client(self):
+        return SpeachesClient("http://localhost:8000")
+
+    @pytest.mark.asyncio
+    async def test_transcribe_streaming_with_progress(self, client, tmp_path):
+        """Test streaming transcription with progress callback."""
+        audio_file = tmp_path / "test.wav"
+        audio_file.write_bytes(b"fake audio data")
+
+        # Track progress calls
+        progress_calls = []
+
+        async def progress_callback(segment_idx, total, end_time):
+            progress_calls.append((segment_idx, total, end_time))
+
+        # Mock SSE response
+        sse_lines = [
+            'data: {"type": "transcript.segment", "index": 0, "total": 2, "segment": {"id": 0, "text": "Hello", "start": 0, "end": 0.5, "words": []}}',
+            'data: {"type": "transcript.segment", "index": 1, "total": 2, "segment": {"id": 1, "text": "world", "start": 0.5, "end": 1.0, "words": []}}',
+            'data: {"type": "transcript.done", "text": "Hello world", "language": "en", "duration": 1.0}',
+        ]
+
+        async def mock_aiter_lines():
+            for line in sse_lines:
+                yield line
+
+        mock_response = MagicMock()
+        mock_response.raise_for_status = MagicMock()
+        mock_response.aiter_lines = mock_aiter_lines
+
+        # Create a proper async context manager for stream()
+        class MockStreamCM:
+            async def __aenter__(self):
+                return mock_response
+
+            async def __aexit__(self, *args):
+                pass
+
+        with patch.object(client, "_get_client") as mock_get_client:
+            # Use MagicMock (not AsyncMock) so .stream() returns the CM directly
+            mock_http = MagicMock()
+            mock_http.stream.return_value = MockStreamCM()
+            mock_get_client.return_value = mock_http
+
+            result = await client.transcribe_streaming(
+                audio_file, progress_callback=progress_callback
+            )
+
+            # Check progress was called
+            assert len(progress_calls) == 2
+            assert progress_calls[0] == (0, 2, 0.5)
+            assert progress_calls[1] == (1, 2, 1.0)
+
+            # Check result
+            assert result["text"] == "Hello world"
+            assert result["language"] == "en"
+
+
+class TestSpeachesClientDiarize:
+    """Test diarization functionality."""
+
+    @pytest.fixture
+    def client(self):
+        return SpeachesClient("http://localhost:8000")
+
+    @pytest.mark.asyncio
+    async def test_diarize_success(self, client, tmp_path):
+        """Test successful diarization."""
+        audio_file = tmp_path / "test.wav"
+        audio_file.write_bytes(b"fake audio data")
+
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.raise_for_status = MagicMock()
+        mock_response.json.return_value = {
+            "segments": [
+                {"start": 0, "end": 2, "speaker": "SPEAKER_00"},
+                {"start": 2, "end": 4, "speaker": "SPEAKER_01"},
+            ]
+        }
+
+        with patch.object(client, "_get_client") as mock_get_client:
+            mock_http = AsyncMock()
+            mock_http.post.return_value = mock_response
+            mock_get_client.return_value = mock_http
+
+            result = await client.diarize(audio_file)
+
+            assert len(result) == 2
+            assert result[0]["speaker"] == "SPEAKER_00"
+            assert result[1]["speaker"] == "SPEAKER_01"
+
+    @pytest.mark.asyncio
+    async def test_diarize_http_error(self, client, tmp_path):
+        """Test diarization handles HTTP errors."""
+        audio_file = tmp_path / "test.wav"
+        audio_file.write_bytes(b"fake audio data")
+
+        mock_response = MagicMock()
+        mock_response.status_code = 500
+        mock_response.raise_for_status.side_effect = httpx.HTTPStatusError(
+            "Server error", request=MagicMock(), response=mock_response
+        )
+
+        with patch.object(client, "_get_client") as mock_get_client:
+            mock_http = AsyncMock()
+            mock_http.post.return_value = mock_response
+            mock_get_client.return_value = mock_http
+
+            with pytest.raises(SpeachesError, match="Diarization failed"):
+                await client.diarize(audio_file)
+
+
+class TestSpeachesClientDiarizeStreaming:
+    """Test streaming diarization functionality."""
+
+    @pytest.fixture
+    def client(self):
+        return SpeachesClient("http://localhost:8000")
+
+    @pytest.mark.asyncio
+    async def test_diarize_streaming_with_progress(self, client, tmp_path):
+        """Test streaming diarization with progress callback."""
+        audio_file = tmp_path / "test.wav"
+        audio_file.write_bytes(b"fake audio data")
+
+        # Track progress calls
+        progress_calls = []
+
+        async def progress_callback(phase, status, percent):
+            progress_calls.append((phase, status, percent))
+
+        # Mock SSE response
+        sse_lines = [
+            'data: {"type": "diarization.phase", "phase": "segmentation", "status": "start", "percent": 0}',
+            'data: {"type": "diarization.phase", "phase": "segmentation", "status": "complete", "percent": 25}',
+            'data: {"type": "diarization.phase", "phase": "embedding", "status": "start", "percent": 25}',
+            'data: {"type": "diarization.phase", "phase": "embedding", "status": "complete", "percent": 50}',
+            'data: {"type": "diarization.done", "segments": [{"start": 0, "end": 2, "speaker": "SPEAKER_00"}]}',
+        ]
+
+        async def mock_aiter_lines():
+            for line in sse_lines:
+                yield line
+
+        mock_response = MagicMock()
+        mock_response.raise_for_status = MagicMock()
+        mock_response.aiter_lines = mock_aiter_lines
+
+        # Create a proper async context manager for stream()
+        class MockStreamCM:
+            async def __aenter__(self):
+                return mock_response
+
+            async def __aexit__(self, *args):
+                pass
+
+        with patch.object(client, "_get_client") as mock_get_client:
+            # Use MagicMock (not AsyncMock) so .stream() returns the CM directly
+            mock_http = MagicMock()
+            mock_http.stream.return_value = MockStreamCM()
+            # _get_client is async, so wrap the mock
+            mock_get_client.return_value = mock_http
+
+            # Call the public diarize() method with a progress callback
+            # This triggers streaming mode internally
+            result = await client.diarize(
+                audio_file, progress_callback=progress_callback
+            )
+
+            # Check progress was called for each phase event
+            assert len(progress_calls) == 4
+            assert progress_calls[0] == ("segmentation", "start", 0)
+            assert progress_calls[1] == ("segmentation", "complete", 25)
+
+            # Check result
+            assert len(result) == 1
+            assert result[0]["speaker"] == "SPEAKER_00"
+
+
+class TestSpeachesClientClose:
+    """Test client cleanup."""
+
+    @pytest.mark.asyncio
+    async def test_close_with_client(self):
+        """Test closing the client when it has been used."""
+        client = SpeachesClient("http://localhost:8000")
+
+        # Create a mock client
+        mock_http = AsyncMock()
+        client._client = mock_http
+
+        await client.close()
+
+        mock_http.aclose.assert_called_once()
+        assert client._client is None
+
+    @pytest.mark.asyncio
+    async def test_close_without_client(self):
+        """Test closing when client was never created."""
+        client = SpeachesClient("http://localhost:8000")
+
+        # Should not raise
+        await client.close()
+        assert client._client is None
 
 
 class TestMergeTranscriptWithSpeakers:
