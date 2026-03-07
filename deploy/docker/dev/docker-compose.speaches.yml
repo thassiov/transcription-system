@@ -13,17 +13,20 @@
 # Usage (from portus):
 #   # Sync files to gaming-pc
 #   scp deploy/docker/dev/docker-compose.speaches.yml 'thassio victor'@10.0.0.158:/tmp/
-#   scp worker/patches/*.sh 'thassio victor'@10.0.0.158:/tmp/
+#   scp worker/patches/*.sh worker/patches/*.py 'thassio victor'@10.0.0.158:/tmp/
 #   ssh 'thassio victor'@10.0.0.158 'wsl -d Ubuntu -e bash -lc "
 #     mkdir -p ~/echo/patches &&
 #     cp /mnt/c/tmp/docker-compose.speaches.yml ~/echo/ &&
-#     cp /mnt/c/tmp/*.sh ~/echo/patches/"'
+#     cp /mnt/c/tmp/*.sh /mnt/c/tmp/*.py ~/echo/patches/"'
 #
 #   # Start Speaches (models download automatically on first run)
 #   ssh 'thassio victor'@10.0.0.158 'wsl -d Ubuntu -e bash -lc "
 #     cd ~/echo && docker compose -f docker-compose.speaches.yml up -d"'
 #
-#   # Verify from portus
+#   # Check initialization status
+#   curl http://10.0.0.158:8001/status
+#
+#   # Verify from portus (only works after ready)
 #   curl http://10.0.0.158:8000/health
 #
 # Required models (auto-downloaded by startup script):
@@ -40,7 +43,8 @@ services:
     image: ghcr.io/speaches-ai/speaches:0.9.0-rc.3-cuda-12.4.1
     container_name: speaches
     ports:
-      - "8000:8000"  # Exposed for remote access from portus
+      - "8000:8000"  # Main API (speaches)
+      - "8001:8001"  # Status API (initialization progress)
     environment:
       - WHISPER__MODEL=Systran/faster-whisper-small
       - WHISPER__DEVICE=cuda
@@ -58,11 +62,12 @@ services:
               capabilities: [gpu]
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
-      interval: 30s
+      # Check both: ready file exists (models downloaded, patches applied) AND server responds
+      test: ["CMD-SHELL", "test -f /tmp/speaches-ready && curl -sf http://localhost:8000/health"]
+      interval: 15s
       timeout: 10s
       retries: 3
-      start_period: 180s  # Longer start period for model downloads
+      start_period: 900s  # 15 min for model downloads on slow connections
 
 volumes:
   hf_cache:

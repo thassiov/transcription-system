@@ -38,6 +38,12 @@ class Settings(BaseSettings):
         description="Speaches transcription service URL",
     )
 
+    # Speaches status URL (for initialization progress)
+    speaches_status_url: str | None = Field(
+        default=None,
+        description="Speaches status server URL (port 8001), defaults to speaches_url:8001",
+    )
+
     # Temporary directory for processing
     temp_dir: Path = Field(
         default=Path("/tmp/echo-worker"),

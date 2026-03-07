@@ -45,9 +45,30 @@ async def metrics_handler(request: web.Request) -> web.Response:
 
 
 async def health_handler(request: web.Request) -> web.Response:
-    """Health check endpoint handler."""
+    """Health check endpoint handler.
+
+    Includes speaches initialization status to help diagnose startup issues.
+    """
+    settings = get_settings()
+    speaches = SpeachesClient(settings.speaches_url)
+
+    # Get speaches status
+    status_url = getattr(settings, "speaches_status_url", None)
+    speaches_status = await speaches.get_init_status(status_url)
+
+    # Worker is healthy if it can respond
+    # But we include speaches status so callers know if jobs can be processed
+    worker_ready = speaches_status.get("status") == "ready"
+
+    response = {
+        "status": "healthy" if worker_ready else "initializing",
+        "version": __version__,
+        "speaches": speaches_status,
+        "ready_for_jobs": worker_ready,
+    }
+
     return web.Response(
-        body=json.dumps({"status": "healthy", "version": __version__}),
+        body=json.dumps(response),
         content_type="application/json",
     )
 

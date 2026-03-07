@@ -16,7 +16,7 @@
 #
 # To sync changes to gaming-pc:
 #   scp deploy/docker/docker-compose.worker.yml gaming-pc:~/echo/docker-compose.yml
-#   scp worker/patches/*.sh gaming-pc:~/echo/patches/
+#   scp worker/patches/*.sh worker/patches/*.py gaming-pc:~/echo/patches/
 #
 # Usage:
 #   docker compose up -d
@@ -42,6 +42,7 @@ services:
       - ECHO_WORKER_DATABASE_URL=postgresql://echo:${ECHO_DB_PASSWORD}@10.0.0.100:5432/echo
       - ECHO_WORKER_BROKER_URL=http://10.0.0.66:8080
       - ECHO_WORKER_SPEACHES_URL=http://speaches:8000
+      - ECHO_WORKER_SPEACHES_STATUS_URL=http://speaches:8001
     depends_on:
       speaches:
         condition: service_healthy
@@ -64,10 +65,11 @@ services:
   # - Wespeaker/wespeaker-voxceleb-resnet34-LM (speaker embedding)
   # - fedirz/segmentation_community_1 (speaker segmentation)
   #
-  # Startup script:
-  # 1. Downloads required models if not cached
-  # 2. Applies streaming patches (SegmentEvent/DoneEvent)
-  # 3. Starts speaches server
+# Startup script:
+# 1. Starts status server on port 8001 (worker can query initialization progress)
+# 2. Downloads required models if not cached
+# 3. Applies streaming patches (SegmentEvent/DoneEvent)
+# 4. Starts speaches server
   # -------------------------------------------------------------------------
   speaches:
     image: ghcr.io/speaches-ai/speaches:0.9.0-rc.3-cuda-12.4.1
@@ -89,11 +91,12 @@ services:
               capabilities: [gpu]
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
-      interval: 30s
+      # Check both: ready file exists (models downloaded, patches applied) AND server responds
+      test: ["CMD-SHELL", "test -f /tmp/speaches-ready && curl -sf http://localhost:8000/health"]
+      interval: 15s
       timeout: 10s
       retries: 3
-      start_period: 180s
+      start_period: 900s  # 15 min for model downloads on slow connections
 
 volumes:
   hf_cache:

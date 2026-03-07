@@ -67,6 +67,52 @@ class SpeachesClient:
         except Exception:
             return False
 
+    async def get_init_status(self, status_url: str | None = None) -> dict[str, Any]:
+        """Get Speaches initialization status.
+
+        The status server runs on port 8001 during startup and reports
+        download progress for models.
+
+        Args:
+            status_url: Status server URL (defaults to base_url on port 8001)
+
+        Returns:
+            Status dict with keys:
+            - status: "initializing" | "ready" | "error"
+            - step: Current step (e.g., "downloading", "applying_patches")
+            - message: Human-readable status message
+            - models: {"total": N, "completed": N, "current": "model-name"}
+
+            Returns {"status": "ready"} if status server is not available
+            (assumes speaches is already initialized).
+        """
+        if status_url is None:
+            # Replace port in base_url with 8001
+            status_url = self.base_url.rsplit(":", 1)[0] + ":8001"
+
+        try:
+            client = await self._get_client()
+            response = await client.get(
+                f"{status_url}/status",
+                timeout=httpx.Timeout(5.0),  # Short timeout for status check
+            )
+            if response.status_code == 200:
+                return response.json()
+            else:
+                # Status server not available, check if main server is up
+                if await self.check_health():
+                    return {"status": "ready", "message": "Speaches is healthy"}
+                else:
+                    return {"status": "unknown", "message": "Cannot determine status"}
+        except httpx.ConnectError:
+            # Status server not running, check main health
+            if await self.check_health():
+                return {"status": "ready", "message": "Speaches is healthy"}
+            else:
+                return {"status": "unavailable", "message": "Speaches not reachable"}
+        except Exception as e:
+            return {"status": "error", "message": str(e)}
+
     async def transcribe(
         self,
         audio_path: Path,
