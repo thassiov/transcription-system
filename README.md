@@ -1,174 +1,174 @@
-# Meeting Transcription System
+# Echo - Transcription System
 
-Automatic transcription of meeting recordings with speaker diarization.
+Distributed audio/video transcription with speaker diarization.
 
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│ PROXMOX LXC                                                     │
-│                                                                 │
-│  Orchestrator watches Copyparty → sends to Gaming PC → saves   │
-│                                                                 │
-│  /mnt/copyparty/meetings/                                      │
-│    meeting.mp4                                                  │
-│    meeting.json  ← full transcription                          │
-│    meeting.srt   ← subtitles                                   │
-│    meeting.txt   ← plain text                                  │
-└─────────────────────────────────────────────────────────────────┘
-                              │
-                              │ HTTP :9000
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│ GAMING PC (Windows + GTX 1650)                                  │
-│                                                                 │
-│  Whisper Server (WhisperX + speaker diarization)               │
-└─────────────────────────────────────────────────────────────────┘
+┌─────────────┐     ┌─────────────┐     ┌────────────┐     ┌─────────────┐
+│   Client    │────▶│   Broker    │────▶│ PostgreSQL │────▶│   Worker    │
+│  (CLI/API)  │     │  (FastAPI)  │     │ (pgqueuer) │     │  (Python)   │
+└─────────────┘     └─────────────┘     └────────────┘     └─────────────┘
+                                                                  │
+                                                                  ▼
+                                                           ┌─────────────┐
+                                                           │  Speaches   │
+                                                           │ (GPU/Whisper)│
+                                                           └─────────────┘
 ```
 
-## Setup
+| Component | Purpose | Technology |
+|-----------|---------|------------|
+| **Client** | CLI for batch uploads, file watching | Python, httpx |
+| **Broker** | REST API, file storage, job queue | FastAPI, asyncpg |
+| **PostgreSQL** | Job queue, metadata, progress | PostgreSQL + pgqueuer |
+| **Worker** | Job processing, transcription | Python, pgqueuer |
+| **Speaches** | Speech-to-text, diarization | faster-whisper, pyannote |
 
-### Part 1: Gaming PC (Windows)
+## Quick Start
 
-1. **Install Python 3.11**
-   - Download from https://python.org
-   - Check "Add Python to PATH"
+### Prerequisites
 
-2. **Install FFmpeg**
-   ```powershell
-   winget install ffmpeg
-   ```
+- Docker & Docker Compose
+- PostgreSQL (or use docker-compose)
+- GPU with CUDA (for Speaches)
 
-3. **Install Whisper Server**
-   ```powershell
-   cd whisper-server
-   install.bat
-   ```
+### 1. Start the Stack
 
-4. **Start the server**
-   ```powershell
-   run.bat
-   ```
+```bash
+# Clone and start
+git clone https://github.com/thassiov/echo.git
+cd echo
 
-5. **Test it**
-   ```powershell
-   curl http://localhost:9000/health
-   ```
+# Start all services
+docker compose up -d
 
-6. **(Optional) Install as Windows service**
-   ```powershell
-   # Run as Administrator
-   install-service.bat
-   ```
-
-7. **Configure Windows Firewall**
-   - Allow port 9000 through firewall for LAN access
-   ```powershell
-   # Run as Administrator
-   netsh advfirewall firewall add rule name="Whisper Server" dir=in action=allow protocol=tcp localport=9000
-   ```
-
-### Part 2: Orchestrator (Docker - Recommended)
-
-1. **Copy files to your server**
-   ```bash
-   scp -r transcription-system user@server:/opt/
-   ```
-
-2. **Configure**
-   ```bash
-   cd /opt/transcription-system
-   nano config/config.yaml
-   ```
-
-   Update:
-   - `whisper_server.url`: Your gaming PC IP (e.g., `http://192.168.1.100:9000`)
-
-3. **Edit docker-compose.yml volumes**
-   ```yaml
-   volumes:
-     - ./config:/config:ro
-     - /mnt/copyparty:/data  # <-- Change to your media path
-   ```
-
-4. **Start with Docker**
-   ```bash
-   make build
-   make up
-   # Or: docker compose up -d
-   ```
-
-5. **Check dashboard**
-   - Open http://your-server:8080
-
-6. **Check logs**
-   ```bash
-   make logs
-   # Or: docker compose logs -f
-   ```
-
-### Part 2 (Alternative): Manual Install on LXC
-
-1. **Create LXC container**
-   - Template: Debian 12 or Ubuntu 22.04
-   - RAM: 512MB (minimal processing)
-   - Disk: 4GB
-   - Mount Copyparty storage
-
-2. **Mount Copyparty** (if not already)
-   ```bash
-   # Example: NFS mount
-   echo "nas:/copyparty /mnt/copyparty nfs defaults 0 0" >> /etc/fstab
-   mount -a
-   ```
-
-3. **Install orchestrator**
-   ```bash
-   cd /tmp
-   # Copy orchestrator files here, then:
-   chmod +x install.sh
-   ./install.sh
-   ```
-
-4. **Configure**
-   ```bash
-   nano /etc/transcription-orchestrator/config.yaml
-   ```
-
-   Update:
-   - `whisper_server.url`: Your gaming PC IP (e.g., `http://192.168.1.100:9000`)
-   - `watch.directories`: Your Copyparty path (e.g., `/mnt/copyparty/meetings`)
-
-5. **Start service**
-   ```bash
-   systemctl start transcription-orchestrator
-   systemctl enable transcription-orchestrator
-   ```
-
-6. **Check logs**
-   ```bash
-   journalctl -u transcription-orchestrator -f
-   ```
-
-## Usage
-
-1. Record meeting with OBS → save to Copyparty folder
-2. Orchestrator detects new file
-3. Sends to Gaming PC for transcription
-4. Saves results alongside original:
-
-```
-meeting_2024-01-07.mp4
-meeting_2024-01-07.json         # Full data
-meeting_2024-01-07.srt          # Subtitles
-meeting_2024-01-07.txt          # Plain text
-meeting_2024-01-07.vtt          # Web subtitles
-meeting_2024-01-07.mp4.transcribed  # Marker file
+# Check health
+curl http://localhost:8080/health
 ```
 
-## Output Formats
+### 2. Upload a File
 
-### JSON (full data)
+```bash
+# Upload via API
+curl -X POST http://localhost:8080/upload \
+  -F "file=@meeting.mp4" \
+  -F 'options={"language":"auto","diarize":true}'
+
+# Response: {"job_id": 123, "file_id": "uuid-here", "status": "queued"}
+```
+
+### 3. Check Status
+
+```bash
+# Get job status
+curl http://localhost:8080/jobs/123
+
+# Stream progress (SSE)
+curl http://localhost:8080/jobs/123/progress/stream
+```
+
+### 4. Download Results
+
+```bash
+# Get transcription (JSON, SRT, TXT, VTT)
+curl http://localhost:8080/files/{file_id}/result?format=json
+curl http://localhost:8080/files/{file_id}/result?format=srt
+```
+
+## Components
+
+### Broker
+
+The API gateway and file storage layer.
+
+```bash
+cd broker
+pip install -e .
+python -m broker.main
+```
+
+**Environment:**
+```bash
+ECHO_DATABASE_URL=postgresql://echo:echo@localhost:5432/echo
+ECHO_STORAGE_DIR=/storage/files
+ECHO_HOST=0.0.0.0
+ECHO_PORT=8080
+```
+
+### Worker
+
+Processes jobs from the queue using Speaches.
+
+```bash
+cd worker
+pip install -e .
+python -m worker.main
+```
+
+**Environment:**
+```bash
+ECHO_DATABASE_URL=postgresql://echo:echo@localhost:5432/echo
+ECHO_BROKER_URL=http://localhost:8080
+ECHO_SPEACHES_URL=http://localhost:8000
+```
+
+### Client
+
+CLI for batch processing local files.
+
+```bash
+cd client
+pip install -e .
+
+# Scan and upload
+echo-client scan ~/meetings --upload
+
+# Watch directory
+echo-client watch ~/meetings
+```
+
+### Speaches
+
+GPU-accelerated transcription service (external).
+
+```bash
+docker run -d --gpus all \
+  -p 8000:8000 \
+  ghcr.io/speaches-ai/speaches:latest
+```
+
+## API Reference
+
+### Endpoints
+
+| Endpoint | Method | Purpose |
+|----------|--------|---------|
+| `/upload` | POST | Upload file for transcription |
+| `/jobs` | GET | List all jobs |
+| `/jobs/{id}` | GET | Get job details |
+| `/jobs/{id}` | DELETE | Cancel job |
+| `/jobs/{id}/progress` | GET | Get current progress |
+| `/jobs/{id}/progress/stream` | GET | SSE progress stream |
+| `/files/{id}/source` | GET | Download source audio |
+| `/files/{id}/result` | GET | Download transcription |
+| `/health` | GET | Health check |
+| `/metrics` | GET | Prometheus metrics |
+
+### Upload Options
+
+```json
+{
+  "language": "auto",      // auto, en, pt, es, etc.
+  "diarize": true,         // Enable speaker diarization
+  "output_formats": ["json", "srt", "txt", "vtt"],
+  "priority": 0            // Higher = processed first
+}
+```
+
+### Output Formats
+
+**JSON** - Full transcription with metadata:
 ```json
 {
   "duration": 3600.5,
@@ -179,99 +179,165 @@ meeting_2024-01-07.mp4.transcribed  # Marker file
       "start": 0.0,
       "end": 4.5,
       "speaker": "SPEAKER_00",
-      "text": "Hello everyone, let's start the meeting."
+      "text": "Hello everyone."
     }
   ]
 }
 ```
 
-### SRT (subtitles)
+**SRT** - Subtitles with speaker labels:
 ```
 1
 00:00:00,000 --> 00:00:04,500
-[SPEAKER_00] Hello everyone, let's start the meeting.
+[SPEAKER_00] Hello everyone.
 ```
 
-### TXT (plain text)
+**TXT** - Plain text transcript:
 ```
-# Transcription
-# Duration: 3600.5s
-# Speakers: SPEAKER_00, SPEAKER_01
-
-[SPEAKER_00] Hello everyone, let's start the meeting.
-[SPEAKER_01] Thanks for joining...
+[00:00:00] SPEAKER_00: Hello everyone.
+[00:00:05] SPEAKER_01: Thanks for joining.
 ```
 
-## API Reference
+## Development
 
-### Health Check
-```
-GET http://gaming-pc:9000/health
+### Setup
 
-Response:
-{
-  "status": "ok",
-  "model": "small",
-  "device": "cuda",
-  "gpu": "NVIDIA GeForce GTX 1650",
-  "vram_total": "4.0GB",
-  "diarization_available": true
-}
-```
+```bash
+# Create virtualenv
+python -m venv .venv
+source .venv/bin/activate
 
-### Transcribe
-```
-POST http://gaming-pc:9000/transcribe
-Content-Type: multipart/form-data
+# Install all components in dev mode
+pip install -e broker/
+pip install -e worker/
+pip install -e client/
 
-file: <video/audio file>
-diarize: true/false (default: true)
-language: auto/en/pt/es/etc (default: auto)
-
-Response:
-{
-  "success": true,
-  "duration": 3600.5,
-  "language": "en",
-  "processing_time": 450.2,
-  "realtime_factor": 8.0,
-  "speakers": ["SPEAKER_00", "SPEAKER_01"],
-  "segments": [...],
-  "text": "Full transcript..."
-}
+# Install dev dependencies
+pip install -e ".[dev]"
 ```
 
-## Performance
+### Quality Checks
 
-With GTX 1650 (4GB) + WhisperX small model:
+```bash
+# Linting
+ruff check broker/ worker/ client/
 
-| Audio Length | Processing Time | Notes |
-|--------------|-----------------|-------|
-| 15 min       | ~2 min          |       |
-| 1 hour       | ~8-10 min       |       |
-| 2 hours      | ~15-20 min      |       |
+# Type checking
+mypy broker/ worker/
 
-## Troubleshooting
+# Tests
+pytest
 
-### Server won't start
-- Check CUDA: `nvidia-smi`
-- Check Python: `python --version`
-- Check logs: `whisper-server/logs/`
+# Coverage
+pytest --cov=broker --cov=worker --cov=client
+```
 
-### Out of memory
-- Edit `transcribe.py`: Change `MODEL_SIZE = "small"` to `"base"`
-- Reduce `BATCH_SIZE` to 4
+### Database
 
-### Diarization not working
-- Check Speaches logs for model download errors
-- Verify GPU is available: `docker exec speaches nvidia-smi`
+```bash
+# Apply schema
+psql -h localhost -U echo -d echo -f docs/schema.sql
 
-### Files not being detected
-- Check mount: `ls /mnt/copyparty/meetings`
-- Check permissions: orchestrator needs read access
-- Check file extensions in config
+# Or use migrations
+alembic upgrade head
+```
 
-### Network issues
-- Firewall: Allow port 9000
-- Check IP: `ping gaming-pc-ip`
-- Test: `curl http://gaming-pc:9000/health`
+## Deployment
+
+### Docker Compose (Recommended)
+
+```yaml
+# docker-compose.yml
+services:
+  broker:
+    build: ./broker
+    ports:
+      - "8080:8080"
+    environment:
+      ECHO_DATABASE_URL: postgresql://echo:echo@postgres:5432/echo
+    volumes:
+      - ./storage:/storage
+
+  worker:
+    build: ./worker
+    environment:
+      ECHO_DATABASE_URL: postgresql://echo:echo@postgres:5432/echo
+      ECHO_BROKER_URL: http://broker:8080
+      ECHO_SPEACHES_URL: http://speaches:8000
+
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: echo
+      POSTGRES_PASSWORD: echo
+      POSTGRES_DB: echo
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  speaches:
+    image: ghcr.io/speaches-ai/speaches:latest
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+volumes:
+  postgres_data:
+```
+
+### Grid.local Setup
+
+For the grid.local home lab:
+
+| Service | Host | Port |
+|---------|------|------|
+| Broker | echo.grid.local | 8080 |
+| Worker | gaming-pc (WSL) | - |
+| PostgreSQL | postgres.grid.local | 5432 |
+| Speaches | gaming-pc | 8000 |
+
+See [docs/PROJECT-PLAN.md](docs/PROJECT-PLAN.md) for detailed deployment.
+
+## Monitoring
+
+### Prometheus Metrics
+
+Both broker and worker expose `/metrics`:
+
+```
+# Broker
+echo_jobs_total{status="completed"}
+echo_upload_duration_seconds
+echo_active_jobs
+
+# Worker
+echo_transcription_duration_seconds
+echo_jobs_processed_total{status="success"}
+```
+
+### Health Checks
+
+```bash
+# Broker health
+curl http://localhost:8080/health
+
+# Worker health (checks Speaches connectivity)
+curl http://localhost:9001/health
+```
+
+## Documentation
+
+| Document | Purpose |
+|----------|---------|
+| [Architecture](docs/architecture.md) | System design and data flow |
+| [Broker API](docs/broker-api.md) | Full API reference |
+| [Worker](docs/worker-architecture.md) | Worker implementation details |
+| [Testing](docs/TEST_PLAN.md) | Test strategy and coverage |
+| [Observability](docs/observability.md) | Metrics and monitoring |
+
+## License
+
+MIT
