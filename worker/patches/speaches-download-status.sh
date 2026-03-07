@@ -140,6 +140,7 @@ class TrackerTqdm(base_tqdm):
     The tracker is updated when:
     - __init__ is called (sets files_total from iterable length)
     - update() is called (increments files_done)
+    - close() is called (ensures final count matches total)
     """
     
     def __init__(self, *args, **kwargs):
@@ -155,6 +156,15 @@ class TrackerTqdm(base_tqdm):
         for _ in range(int(n)):
             tracker.file_completed()
         return result
+    
+    def close(self):
+        # Ensure files_done matches total on close (in case updates were missed)
+        tracker = get_tracker()
+        if tracker._progress is not None and self.total is not None:
+            # Set files_done to match self.n (tqdm's internal counter)
+            with tracker._lock:
+                tracker._progress.files_done = int(self.n)
+        super().close()
 PYTHON
 
 echo "[patch] Created download_tracker.py"
@@ -232,115 +242,138 @@ else
     echo "[patch] Downloads router already in main.py"
 fi
 
-# 4. Patch the executor files to use the tracker
-# We wrap snapshot_download calls and add tqdm_class=TrackerTqdm
+# 4. Patch the executor files to add tqdm_class=TrackerTqdm to snapshot_download
+# Each executor has a slightly different call pattern, so we handle them individually
 
-patch_executor() {
-    local file="$1"
-    local name="$2"
+echo "[patch] Patching whisper.py..."
+WHISPER_PY="$SPEACHES_SRC/executors/whisper.py"
+if ! grep -q "TrackerTqdm" "$WHISPER_PY"; then
+    # Add import after __future__
+    sed -i '/^from __future__ import annotations/a from speaches.download_tracker import get_tracker, TrackerTqdm' "$WHISPER_PY"
     
-    if grep -q "from speaches.download_tracker import" "$file"; then
-        echo "[patch] $name already patched"
-        return
-    fi
-    
-    # Use Python to safely patch the file
-    python3 - "$file" "$name" << 'PYPATCH'
+    # Replace the snapshot_download call (multiline) with wrapped version
+    python3 - "$WHISPER_PY" << 'PYPATCH'
 import sys
-import re
-
 file_path = sys.argv[1]
-name = sys.argv[2]
 
 with open(file_path, "r") as f:
     content = f.read()
 
-# Find the right place to add the import (after __future__ imports)
-lines = content.split("\n")
-import_line_idx = 0
-for i, line in enumerate(lines):
-    stripped = line.strip()
-    if stripped.startswith("from __future__"):
-        import_line_idx = i + 1
-    elif stripped.startswith("import ") or stripped.startswith("from "):
-        # Found first regular import, insert before it
-        import_line_idx = i
-        break
+# Original pattern in whisper.py:
+#         _model_repo_path_str = huggingface_hub.snapshot_download(
+#             repo_id=model_id, repo_type="model", allow_patterns=[*allow_patterns, "README.md"]
+#         )
+old_code = '''        _model_repo_path_str = huggingface_hub.snapshot_download(
+            repo_id=model_id, repo_type="model", allow_patterns=[*allow_patterns, "README.md"]
+        )'''
 
-# Insert our imports
-import_stmt = "from speaches.download_tracker import get_tracker, TrackerTqdm"
-lines.insert(import_line_idx, import_stmt)
-content = "\n".join(lines)
+new_code = '''        tracker = get_tracker()
+        tracker.start_download(model_id)
+        try:
+            _model_repo_path_str = huggingface_hub.snapshot_download(
+                repo_id=model_id,
+                repo_type="model",
+                allow_patterns=[*allow_patterns, "README.md"],
+                tqdm_class=TrackerTqdm,
+            )
+        finally:
+            tracker.finish_download()'''
 
-# Now patch the snapshot_download call to add tqdm_class and wrap with tracker
-# Pattern matches the function call and captures everything inside
-
-# First, wrap with tracker.start_download/finish_download
-# Find: _model_repo_path_str = huggingface_hub.snapshot_download(...)
-# The call may span multiple lines
-
-def patch_snapshot_download(match):
-    full_match = match.group(0)
-    indent = match.group(1)
-    call_content = match.group(2)
-    
-    # Add tqdm_class parameter if not already present
-    if "tqdm_class" not in call_content:
-        # Insert before the closing paren
-        call_content = call_content.rstrip()
-        if call_content.endswith(")"):
-            # Single line call
-            call_content = call_content[:-1] + ", tqdm_class=TrackerTqdm)"
-        else:
-            # We need to handle this differently - add at the end
-            call_content = call_content + ", tqdm_class=TrackerTqdm"
-    
-    # Wrap with tracker
-    wrapped = f'''{indent}tracker = get_tracker()
-{indent}tracker.start_download(model_id)
-{indent}try:
-{indent}    _model_repo_path_str = huggingface_hub.snapshot_download({call_content}
-{indent}finally:
-{indent}    tracker.finish_download()'''
-    
-    return wrapped
-
-# Match the snapshot_download assignment, handling multiline
-# This regex captures:
-# - group 1: indentation
-# - group 2: the arguments inside snapshot_download(...)
-pattern = r'^(\s*)_model_repo_path_str = huggingface_hub\.snapshot_download\(([\s\S]*?\n\s*\))'
-content = re.sub(pattern, patch_snapshot_download, content, flags=re.MULTILINE)
-
-# Also handle single-line calls
-pattern_single = r'^(\s*)_model_repo_path_str = huggingface_hub\.snapshot_download\(([^)]+)\)'
-def patch_single_line(match):
-    indent = match.group(1)
-    args = match.group(2)
-    if "tqdm_class" not in args:
-        args = args + ", tqdm_class=TrackerTqdm"
-    return f'''{indent}tracker = get_tracker()
-{indent}tracker.start_download(model_id)
-{indent}try:
-{indent}    _model_repo_path_str = huggingface_hub.snapshot_download({args})
-{indent}finally:
-{indent}    tracker.finish_download()'''
-
-# Only apply if not already wrapped
-if "tracker.start_download" not in content:
-    content = re.sub(pattern_single, patch_single_line, content, flags=re.MULTILINE)
+content = content.replace(old_code, new_code)
 
 with open(file_path, "w") as f:
     f.write(content)
-
-print(f"[patch] Patched snapshot_download in {name}")
 PYPATCH
-}
+    echo "[patch] whisper.py patched"
+else
+    echo "[patch] whisper.py already patched"
+fi
 
-# Patch each executor that downloads models
-patch_executor "$SPEACHES_SRC/executors/whisper.py" "whisper"
-patch_executor "$SPEACHES_SRC/executors/wespeaker_speaker_embedding.py" "wespeaker"
-patch_executor "$SPEACHES_SRC/executors/pyannote_speaker_segmentation.py" "pyannote_segmentation"
+echo "[patch] Patching wespeaker_speaker_embedding.py..."
+WESPEAKER_PY="$SPEACHES_SRC/executors/wespeaker_speaker_embedding.py"
+if ! grep -q "TrackerTqdm" "$WESPEAKER_PY"; then
+    # Add import after first import block
+    sed -i '1s/^/from speaches.download_tracker import get_tracker, TrackerTqdm\n/' "$WESPEAKER_PY"
+    
+    python3 - "$WESPEAKER_PY" << 'PYPATCH'
+import sys
+file_path = sys.argv[1]
+
+with open(file_path, "r") as f:
+    content = f.read()
+
+# Original pattern:
+#         _model_repo_path_str = huggingface_hub.snapshot_download(
+#             repo_id=model_id, repo_type="model", allow_patterns=["model.onnx", "README.md"]
+#         )
+old_code = '''        _model_repo_path_str = huggingface_hub.snapshot_download(
+            repo_id=model_id, repo_type="model", allow_patterns=["model.onnx", "README.md"]
+        )'''
+
+new_code = '''        tracker = get_tracker()
+        tracker.start_download(model_id)
+        try:
+            _model_repo_path_str = huggingface_hub.snapshot_download(
+                repo_id=model_id,
+                repo_type="model",
+                allow_patterns=["model.onnx", "README.md"],
+                tqdm_class=TrackerTqdm,
+            )
+        finally:
+            tracker.finish_download()'''
+
+content = content.replace(old_code, new_code)
+
+with open(file_path, "w") as f:
+    f.write(content)
+PYPATCH
+    echo "[patch] wespeaker_speaker_embedding.py patched"
+else
+    echo "[patch] wespeaker_speaker_embedding.py already patched"
+fi
+
+echo "[patch] Patching pyannote_speaker_segmentation.py..."
+PYANNOTE_PY="$SPEACHES_SRC/executors/pyannote_speaker_segmentation.py"
+if ! grep -q "TrackerTqdm" "$PYANNOTE_PY"; then
+    # Add import at top
+    sed -i '1s/^/from speaches.download_tracker import get_tracker, TrackerTqdm\n/' "$PYANNOTE_PY"
+    
+    python3 - "$PYANNOTE_PY" << 'PYPATCH'
+import sys
+file_path = sys.argv[1]
+
+with open(file_path, "r") as f:
+    content = f.read()
+
+# Original pattern (single line):
+#         _model_repo_path_str = huggingface_hub.snapshot_download(
+#             repo_id=model_id, repo_type="model", allow_patterns=["model.onnx", "README.md"]
+#         )
+old_code = '''        _model_repo_path_str = huggingface_hub.snapshot_download(
+            repo_id=model_id, repo_type="model", allow_patterns=["model.onnx", "README.md"]
+        )'''
+
+new_code = '''        tracker = get_tracker()
+        tracker.start_download(model_id)
+        try:
+            _model_repo_path_str = huggingface_hub.snapshot_download(
+                repo_id=model_id,
+                repo_type="model",
+                allow_patterns=["model.onnx", "README.md"],
+                tqdm_class=TrackerTqdm,
+            )
+        finally:
+            tracker.finish_download()'''
+
+content = content.replace(old_code, new_code)
+
+with open(file_path, "w") as f:
+    f.write(content)
+PYPATCH
+    echo "[patch] pyannote_speaker_segmentation.py patched"
+else
+    echo "[patch] pyannote_speaker_segmentation.py already patched"
+fi
 
 echo "[patch] Download status endpoint patch complete!"
 echo "[patch] New endpoint: GET /v1/downloads/status"
