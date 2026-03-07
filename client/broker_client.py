@@ -31,7 +31,7 @@ class JobStatus:
     """Job status information."""
 
     job_id: int  # PGQueuer integer ID
-    file_id: str  # UUID string for file downloads
+    file_id: str | None  # UUID string for file downloads (may be None in batch responses)
     status: str
     original_name: str
     duration_seconds: float | None
@@ -280,7 +280,7 @@ class BrokerClient:
             job_id = int(job_id_str)  # JSON keys are strings
             results[job_id] = JobStatus(
                 job_id=job_id,
-                file_id=job_data["file_id"],
+                file_id=job_data.get("file_id"),  # May not be present in batch response
                 status=job_data.get("status", "unknown"),
                 original_name=job_data.get("original_name", ""),
                 duration_seconds=job_data.get("duration_seconds"),
@@ -370,6 +370,9 @@ class BrokerClient:
             },
             "result": job.result or {},
         }
+
+        # file_id is always present in full job response (only batch may omit it)
+        assert job.file_id is not None, "file_id required for download"
 
         result = TranscriptionResult(
             job_id=job_id,

@@ -89,11 +89,16 @@ class JobService:
 
             # Enqueue job in PGQueuer using the Queries API
             # This returns the auto-generated integer job ID
+            # Note: output_formats may be strings (if use_enum_values=True) or enums
+            output_fmts = [
+                fmt.value if hasattr(fmt, "value") else fmt
+                for fmt in options.output_formats
+            ]
             payload = {
                 "file_id": str(file_id),
                 "language": options.language,
                 "diarize": options.diarize,
-                "output_formats": [fmt.value for fmt in options.output_formats],
+                "output_formats": output_fmts,
             }
 
             # Note: PoolConnectionProxy implements Connection interface but stubs don't reflect this
@@ -120,7 +125,7 @@ class JobService:
                 options.language,
                 options.diarize,
                 options.priority,
-                [fmt.value for fmt in options.output_formats],
+                output_fmts,  # Use already-converted list
             )
 
             # Insert initial progress

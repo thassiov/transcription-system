@@ -126,7 +126,8 @@ class TestBrokerClientBatchStatus:
         for job_id, status in statuses.items():
             assert isinstance(job_id, int)
             assert isinstance(status.job_id, int)
-            assert isinstance(status.file_id, str)
+            # file_id may not be present in batch response
+            assert status.file_id is None or isinstance(status.file_id, str)
 
     @pytest.mark.asyncio
     async def test_batch_status_empty_list(self, broker_available, broker_url):
