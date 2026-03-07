@@ -26,14 +26,21 @@ echo "[patch] Adding download status endpoint to speaches..."
 
 SPEACHES_SRC="/home/ubuntu/speaches/src/speaches"
 
-# 1. Create download tracker module
+# 1. Create download tracker module with custom tqdm class
 cat > "$SPEACHES_SRC/download_tracker.py" << 'PYTHON'
-"""Global download state tracker for speaches."""
+"""Global download state tracker for speaches.
+
+Provides a custom tqdm class that reports progress to the tracker,
+which can then be queried via the /v1/downloads/status endpoint.
+"""
 
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import Optional
+
+from tqdm.auto import tqdm as base_tqdm
+
 
 @dataclass
 class DownloadProgress:
@@ -47,8 +54,6 @@ class DownloadProgress:
     
     @property
     def percent(self) -> int:
-        if self.bytes_total > 0:
-            return int(100 * self.bytes_done / self.bytes_total)
         if self.files_total > 0:
             return int(100 * self.files_done / self.files_total)
         return 0
@@ -77,34 +82,22 @@ class DownloadTracker:
         self._current_model: Optional[str] = None
         self._progress: Optional[DownloadProgress] = None
     
-    def start_download(self, model_id: str, files_total: int = 0, bytes_total: int = 0):
+    def start_download(self, model_id: str, files_total: int = 0):
         with self._lock:
             self._is_downloading = True
             self._current_model = model_id
-            self._progress = DownloadProgress(
-                files_total=files_total,
-                bytes_total=bytes_total,
-            )
+            self._progress = DownloadProgress(files_total=files_total)
     
-    def update_progress(
-        self,
-        files_done: int = None,
-        bytes_done: int = None,
-        current_file: str = None,
-        bytes_total: int = None,
-    ):
+    def set_files_total(self, total: int):
         with self._lock:
-            if self._progress is None:
-                return
-            if files_done is not None:
-                self._progress.files_done = files_done
-            if bytes_done is not None:
-                self._progress.bytes_done = bytes_done
-            if current_file is not None:
-                self._progress.current_file = current_file
-            if bytes_total is not None:
-                self._progress.bytes_total = bytes_total
-            self._progress.last_update = time.time()
+            if self._progress is not None:
+                self._progress.files_total = total
+    
+    def file_completed(self):
+        with self._lock:
+            if self._progress is not None:
+                self._progress.files_done += 1
+                self._progress.last_update = time.time()
     
     def finish_download(self):
         with self._lock:
@@ -128,10 +121,6 @@ class DownloadTracker:
                     "percent": self._progress.percent,
                     "files_done": self._progress.files_done,
                     "files_total": self._progress.files_total,
-                    "bytes_done": self._progress.bytes_done,
-                    "bytes_total": self._progress.bytes_total,
-                    "speed_bps": self._progress.speed_bps,
-                    "eta_seconds": self._progress.eta_seconds,
                     "current_file": self._progress.current_file,
                 },
             }
@@ -142,6 +131,30 @@ _tracker = DownloadTracker()
 
 def get_tracker() -> DownloadTracker:
     return _tracker
+
+
+class TrackerTqdm(base_tqdm):
+    """Custom tqdm that reports progress to the download tracker.
+    
+    Used as tqdm_class parameter to huggingface_hub.snapshot_download().
+    The tracker is updated when:
+    - __init__ is called (sets files_total from iterable length)
+    - update() is called (increments files_done)
+    """
+    
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        tracker = get_tracker()
+        # total is set from the iterable length
+        if self.total is not None:
+            tracker.set_files_total(int(self.total))
+    
+    def update(self, n=1):
+        result = super().update(n)
+        tracker = get_tracker()
+        for _ in range(int(n)):
+            tracker.file_completed()
+        return result
 PYTHON
 
 echo "[patch] Created download_tracker.py"
@@ -220,108 +233,107 @@ else
 fi
 
 # 4. Patch the executor files to use the tracker
-# We need to wrap snapshot_download calls
+# We wrap snapshot_download calls and add tqdm_class=TrackerTqdm
 
 patch_executor() {
     local file="$1"
     local name="$2"
     
-    if grep -q "from speaches.download_tracker import get_tracker" "$file"; then
+    if grep -q "from speaches.download_tracker import" "$file"; then
         echo "[patch] $name already patched"
         return
     fi
     
-    # Use Python to safely patch the file (handles __future__ imports correctly)
+    # Use Python to safely patch the file
     python3 - "$file" "$name" << 'PYPATCH'
 import sys
+import re
 
 file_path = sys.argv[1]
 name = sys.argv[2]
 
-# Read the file
 with open(file_path, "r") as f:
-    lines = f.readlines()
+    content = f.read()
 
-# Find the right place to add the import (after __future__ and docstrings)
+# Find the right place to add the import (after __future__ imports)
+lines = content.split("\n")
 import_line_idx = 0
 for i, line in enumerate(lines):
     stripped = line.strip()
-    # Skip empty lines, comments, docstrings, and __future__ imports
-    if stripped.startswith('"""') or stripped.startswith("'''"):
-        # Skip multiline docstring
-        if stripped.count('"""') == 1 or stripped.count("'''") == 1:
-            quote = '"""' if '"""' in stripped else "'''"
-            for j in range(i + 1, len(lines)):
-                if quote in lines[j]:
-                    import_line_idx = j + 1
-                    break
-        else:
-            import_line_idx = i + 1
-    elif stripped.startswith("from __future__"):
+    if stripped.startswith("from __future__"):
         import_line_idx = i + 1
     elif stripped.startswith("import ") or stripped.startswith("from "):
         # Found first regular import, insert before it
         import_line_idx = i
         break
-    elif stripped and not stripped.startswith("#"):
-        # Found non-import code
-        break
 
-# Check if already patched
-already_patched = any("from speaches.download_tracker import get_tracker" in line for line in lines)
-if already_patched:
-    print(f"[patch] {name} already patched (import)")
-    sys.exit(0)
+# Insert our imports
+import_stmt = "from speaches.download_tracker import get_tracker, TrackerTqdm"
+lines.insert(import_line_idx, import_stmt)
+content = "\n".join(lines)
 
-# Insert our import
-lines.insert(import_line_idx, "from speaches.download_tracker import get_tracker\n")
+# Now patch the snapshot_download call to add tqdm_class and wrap with tracker
+# Pattern matches the function call and captures everything inside
 
-# Now find and wrap snapshot_download
-new_lines = []
-i = 0
-patched = False
+# First, wrap with tracker.start_download/finish_download
+# Find: _model_repo_path_str = huggingface_hub.snapshot_download(...)
+# The call may span multiple lines
 
-while i < len(lines):
-    line = lines[i]
+def patch_snapshot_download(match):
+    full_match = match.group(0)
+    indent = match.group(1)
+    call_content = match.group(2)
     
-    # Look for the snapshot_download assignment line
-    if "_model_repo_path_str = huggingface_hub.snapshot_download(" in line and not patched:
-        # Get the indentation
-        indent = len(line) - len(line.lstrip())
-        base_indent = " " * indent
-        
-        # Add tracker.start_download before
-        new_lines.append(f"{base_indent}tracker = get_tracker()\n")
-        new_lines.append(f"{base_indent}tracker.start_download(model_id)\n")
-        new_lines.append(f"{base_indent}try:\n")
-        
-        # Add the original line(s) with extra indentation
-        # Handle multiline call
-        new_lines.append(" " * 4 + line)
-        
-        # Check if the call continues on multiple lines (no closing paren)
-        while i < len(lines) - 1 and ")" not in lines[i]:
-            i += 1
-            new_lines.append(" " * 4 + lines[i])
-        
-        # Add finally block
-        new_lines.append(f"{base_indent}finally:\n")
-        new_lines.append(f"{base_indent}    tracker.finish_download()\n")
-        
-        patched = True
-    else:
-        new_lines.append(line)
+    # Add tqdm_class parameter if not already present
+    if "tqdm_class" not in call_content:
+        # Insert before the closing paren
+        call_content = call_content.rstrip()
+        if call_content.endswith(")"):
+            # Single line call
+            call_content = call_content[:-1] + ", tqdm_class=TrackerTqdm)"
+        else:
+            # We need to handle this differently - add at the end
+            call_content = call_content + ", tqdm_class=TrackerTqdm"
     
-    i += 1
+    # Wrap with tracker
+    wrapped = f'''{indent}tracker = get_tracker()
+{indent}tracker.start_download(model_id)
+{indent}try:
+{indent}    _model_repo_path_str = huggingface_hub.snapshot_download({call_content}
+{indent}finally:
+{indent}    tracker.finish_download()'''
+    
+    return wrapped
 
-# Write back
+# Match the snapshot_download assignment, handling multiline
+# This regex captures:
+# - group 1: indentation
+# - group 2: the arguments inside snapshot_download(...)
+pattern = r'^(\s*)_model_repo_path_str = huggingface_hub\.snapshot_download\(([\s\S]*?\n\s*\))'
+content = re.sub(pattern, patch_snapshot_download, content, flags=re.MULTILINE)
+
+# Also handle single-line calls
+pattern_single = r'^(\s*)_model_repo_path_str = huggingface_hub\.snapshot_download\(([^)]+)\)'
+def patch_single_line(match):
+    indent = match.group(1)
+    args = match.group(2)
+    if "tqdm_class" not in args:
+        args = args + ", tqdm_class=TrackerTqdm"
+    return f'''{indent}tracker = get_tracker()
+{indent}tracker.start_download(model_id)
+{indent}try:
+{indent}    _model_repo_path_str = huggingface_hub.snapshot_download({args})
+{indent}finally:
+{indent}    tracker.finish_download()'''
+
+# Only apply if not already wrapped
+if "tracker.start_download" not in content:
+    content = re.sub(pattern_single, patch_single_line, content, flags=re.MULTILINE)
+
 with open(file_path, "w") as f:
-    f.writelines(new_lines)
+    f.write(content)
 
-if patched:
-    print(f"[patch] Wrapped snapshot_download in {name}")
-else:
-    print(f"[patch] Added import to {name} (no snapshot_download found)")
+print(f"[patch] Patched snapshot_download in {name}")
 PYPATCH
 }
 
