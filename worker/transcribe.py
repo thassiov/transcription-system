@@ -77,14 +77,27 @@ async def process_job(
             await broker.download_source(file_id, audio_path)
         except BrokerClientError as e:
             raise TranscriptionError(f"Failed to download source: {e}") from e
-        await progress.downloading(10)
+        await progress.downloading(100)
 
-        # 2. Transcribe with Speaches
+        # 2. Transcribe with Speaches (streaming for progress updates)
         await progress.transcribing(0)
+
+        async def on_transcription_progress(
+            segment_index: int, total_segments: int, segment_end: float
+        ) -> None:
+            """Handle streaming progress events from Speaches."""
+            if total_segments > 0:
+                percent = min(100, int((segment_index / total_segments) * 100))
+                await progress.transcribing(
+                    percent,
+                    f"Transcribing: segment {segment_index}/{total_segments}",
+                )
+
         try:
-            transcript = await speaches.transcribe(
+            transcript = await speaches.transcribe_streaming(
                 audio_path,
                 language=language if language != "auto" else None,
+                progress_callback=on_transcription_progress,
             )
         except SpeachesError as e:
             raise TranscriptionError(f"Transcription failed: {e}") from e
@@ -119,7 +132,7 @@ async def process_job(
             outputs["vtt"] = generate_vtt(transcript)
 
         # 5. Upload results to broker
-        await progress.uploading()
+        await progress.uploading(0)
         try:
             await broker.upload_result(
                 file_id=file_id,
@@ -130,6 +143,7 @@ async def process_job(
             )
         except BrokerClientError as e:
             raise TranscriptionError(f"Failed to upload results: {e}") from e
+        await progress.uploading(100)
 
         # Calculate stats
         processing_time = time.time() - start_time

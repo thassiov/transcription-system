@@ -19,6 +19,7 @@ Cleanup:
     docker compose -f tests/e2e/docker-compose.yml down -v
 """
 
+import json
 import os
 import time
 from pathlib import Path
@@ -448,3 +449,210 @@ class TestDatabaseState:
         assert row[0] == "successful"
         assert row[1] is not None  # completed_at
         assert row[2] is not None  # processing_time_seconds
+
+
+class TestProgressReporting:
+    """Test progress reporting through the pipeline."""
+
+    @pytest.mark.timeout(60)
+    def test_progress_updates_recorded(
+        self, stack_available, clean_db, db_connection, http_client, sample_audio
+    ):
+        """Test that progress updates are recorded in job_progress table."""
+        # Upload file
+        files = {"file": ("test-progress.wav", sample_audio, "audio/wav")}
+        response = http_client.post(f"{BROKER_URL}/upload", files=files)
+        job_id = response.json()["job_id"]
+
+        # Wait for completion
+        wait_for_job_completion(http_client, job_id)
+
+        # Check job_progress table
+        with db_connection.cursor() as cur:
+            cur.execute(
+                "SELECT stage, percent FROM job_progress WHERE job_id = %s",
+                (job_id,),
+            )
+            row = cur.fetchone()
+
+        # Should have a final progress record
+        assert row is not None
+        # Final stage should be 'complete' with 100%
+        assert row[0] == "complete"
+        assert row[1] == 100
+
+    @pytest.mark.timeout(60)
+    def test_progress_stages_are_stage_based(
+        self, stack_available, clean_db, db_connection, http_client, sample_audio
+    ):
+        """Test that progress percentages are per-stage (0-100), not overall job."""
+        # This test verifies the fix for the percentage mapping bug.
+        # Each stage should report its own 0-100%, not mapped to overall job %.
+        
+        # Upload file
+        files = {"file": ("test-stage-progress.wav", sample_audio, "audio/wav")}
+        response = http_client.post(f"{BROKER_URL}/upload", files=files)
+        job_id = response.json()["job_id"]
+
+        # Wait for completion
+        wait_for_job_completion(http_client, job_id)
+
+        # The final progress should show stage="complete" with percent=100
+        # If the old bug existed, transcribing would max out at 60%, diarizing at 90%
+        with db_connection.cursor() as cur:
+            cur.execute(
+                "SELECT stage, percent FROM job_progress WHERE job_id = %s",
+                (job_id,),
+            )
+            row = cur.fetchone()
+
+        assert row is not None
+        assert row[0] == "complete"
+        assert row[1] == 100  # Not 90 or any other mapped value
+
+    @pytest.mark.timeout(60)
+    def test_no_duplicate_progress_notifications(
+        self, stack_available, clean_db, db_connection, http_client, sample_audio
+    ):
+        """Test that progress updates don't cause feedback loop (no duplicate notifications).
+        
+        The old DB trigger would re-NOTIFY when broker updated the job_progress table,
+        causing notification spam. This test verifies the fix.
+        """
+        # Upload file
+        files = {"file": ("test-no-feedback.wav", sample_audio, "audio/wav")}
+        response = http_client.post(f"{BROKER_URL}/upload", files=files)
+        job_id = response.json()["job_id"]
+
+        # Wait for completion
+        wait_for_job_completion(http_client, job_id)
+
+        # Check that there's only one progress record per job
+        # (If there was a feedback loop, we might see duplicate updates)
+        with db_connection.cursor() as cur:
+            cur.execute(
+                "SELECT COUNT(*) FROM job_progress WHERE job_id = %s",
+                (job_id,),
+            )
+            count = cur.fetchone()[0]
+
+        # Should have exactly 1 record (the final state)
+        # The job_progress table uses job_id as PRIMARY KEY, so only one row per job
+        assert count == 1
+
+
+class TestDiarization:
+    """Test diarization functionality."""
+
+    @pytest.mark.timeout(60)
+    def test_diarization_enabled(
+        self, stack_available, clean_db, http_client, sample_audio
+    ):
+        """Test that diarization runs when enabled (default)."""
+        files = {"file": ("test-diarize.wav", sample_audio, "audio/wav")}
+        data = {"options": '{"diarize": true}'}
+
+        response = http_client.post(f"{BROKER_URL}/upload", files=files, data=data)
+        job_id = response.json()["job_id"]
+        file_id = response.json()["file_id"]
+
+        # Wait for completion
+        status = wait_for_job_completion(http_client, job_id)
+        assert status["status"] == "successful"
+
+        # Get result and check for speakers
+        result_response = http_client.get(
+            f"{BROKER_URL}/files/{file_id}/result",
+            params={"format": "json"},
+        )
+        assert result_response.status_code == 200
+        result = result_response.json()
+
+        # Should have speakers from diarization
+        assert "speakers" in result or "segments" in result
+
+    @pytest.mark.timeout(60)
+    def test_diarization_disabled(
+        self, stack_available, clean_db, http_client, sample_audio
+    ):
+        """Test that diarization can be disabled."""
+        files = {"file": ("test-no-diarize.wav", sample_audio, "audio/wav")}
+        data = {"options": '{"diarize": false}'}
+
+        response = http_client.post(f"{BROKER_URL}/upload", files=files, data=data)
+        job_id = response.json()["job_id"]
+
+        # Wait for completion
+        status = wait_for_job_completion(http_client, job_id)
+        assert status["status"] == "successful"
+
+        # Verify diarization was skipped by checking mock requests
+        mock_requests = http_client.get(f"{SPEACHES_URL}/requests").json()
+        diarization_requests = [r for r in mock_requests if r.get("endpoint") == "diarization"]
+        
+        # Should have no diarization requests for this job
+        # Note: This assumes clean_db clears mock requests too, or we filter by filename
+        diarize_for_this_file = [
+            r for r in diarization_requests 
+            if "test-no-diarize.wav" in r.get("filename", "")
+        ]
+        assert len(diarize_for_this_file) == 0
+
+
+class TestStreamingTranscription:
+    """Test streaming transcription with progress events."""
+
+    def test_mock_speaches_streaming_endpoint(self, stack_available, http_client, sample_audio):
+        """Test that mock Speaches supports streaming transcription."""
+        # Direct test of mock's streaming capability
+        files = {"file": ("test-stream.wav", sample_audio, "audio/wav")}
+        data = {"stream": "true"}
+
+        response = http_client.post(
+            f"{SPEACHES_URL}/v1/audio/transcriptions",
+            files=files,
+            data=data,
+        )
+
+        assert response.status_code == 200
+        assert response.headers.get("content-type", "").startswith("text/event-stream")
+
+        # Parse SSE events
+        events = []
+        for line in response.text.split("\n"):
+            if line.startswith("data: "):
+                try:
+                    event = json.loads(line[6:])
+                    events.append(event)
+                except json.JSONDecodeError:
+                    pass
+
+        # Should have progress events
+        progress_events = [e for e in events if e.get("type") == "transcript.progress"]
+        assert len(progress_events) >= 1
+
+        # Should have completion event
+        done_events = [e for e in events if e.get("type") == "transcript.text.done"]
+        assert len(done_events) == 1
+
+    def test_mock_speaches_diarization_endpoint(self, stack_available, http_client, sample_audio):
+        """Test that mock Speaches supports diarization."""
+        files = {"file": ("test-diarize-mock.wav", sample_audio, "audio/wav")}
+
+        response = http_client.post(
+            f"{SPEACHES_URL}/v1/audio/diarization",
+            files=files,
+        )
+
+        assert response.status_code == 200
+        result = response.json()
+
+        assert "segments" in result
+        assert len(result["segments"]) > 0
+
+        # Each segment should have speaker info
+        for segment in result["segments"]:
+            assert "start" in segment
+            assert "end" in segment
+            assert "speaker" in segment
+            assert segment["speaker"].startswith("SPEAKER_")

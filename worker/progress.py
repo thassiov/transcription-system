@@ -67,28 +67,36 @@ class ProgressReporter:
         )
 
     async def downloading(self, percent: int = 0) -> None:
-        """Report download progress."""
+        """Report download progress (0-100% for this stage)."""
         await self.report("downloading", percent, "Downloading audio from broker")
 
     async def transcribing(self, percent: int, message: str | None = None) -> None:
-        """Report transcription progress."""
+        """Report transcription progress (0-100% for this stage).
+
+        When using streaming transcription with the patched Speaches,
+        percent comes from segment_index/total_segments.
+        """
         await self.report(
             "transcribing",
-            10 + int(percent * 0.5),  # 10-60%
+            percent,
             message or f"Transcribing: {percent}%",
         )
 
     async def diarizing(self, percent: int = 0) -> None:
-        """Report diarization progress."""
+        """Report diarization progress (0-100% for this stage).
+
+        Note: Speaches diarization is synchronous and doesn't support
+        streaming progress. We report 0% at start and 100% at end.
+        """
         await self.report(
             "diarizing",
-            60 + int(percent * 0.3),  # 60-90%
+            percent,
             "Identifying speakers",
         )
 
-    async def uploading(self) -> None:
-        """Report upload progress."""
-        await self.report("uploading", 95, "Uploading results")
+    async def uploading(self, percent: int = 0) -> None:
+        """Report upload progress (0-100% for this stage)."""
+        await self.report("uploading", percent, "Uploading results")
 
     async def complete(self) -> None:
         """Report job completion."""

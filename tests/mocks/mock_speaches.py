@@ -4,6 +4,11 @@ Mock Speaches (OpenAI-compatible STT) service for integration testing.
 Returns canned transcription responses with configurable delays to simulate
 realistic processing times without requiring actual GPU inference.
 
+Supports:
+- Sync transcription: POST /v1/audio/transcriptions
+- Streaming transcription: POST /v1/audio/transcriptions with stream=true
+- Diarization: POST /v1/audio/diarization
+
 Environment variables:
     PORT                Server port (default: 8000)
     PROCESSING_DELAY    Simulated processing time in seconds (default: 2.0)
@@ -24,6 +29,9 @@ app = Flask(__name__)
 PORT = int(os.environ.get("PORT", "8000"))
 PROCESSING_DELAY = float(os.environ.get("PROCESSING_DELAY", "2.0"))
 FAIL_RATE = float(os.environ.get("FAIL_RATE", "0.0"))
+
+# Number of segments for streaming progress simulation
+STREAMING_SEGMENTS = 4
 
 # Canned transcription responses
 CANNED_RESPONSES = [
@@ -88,8 +96,83 @@ CANNED_RESPONSES = [
     },
 ]
 
+# Canned diarization responses (speaker segments)
+CANNED_DIARIZATION = [
+    {
+        "duration": 10.0,
+        "segments": [
+            {"start": 0.0, "end": 2.5, "speaker": "SPEAKER_00"},
+            {"start": 2.5, "end": 5.0, "speaker": "SPEAKER_01"},
+            {"start": 5.0, "end": 7.5, "speaker": "SPEAKER_00"},
+            {"start": 7.5, "end": 10.0, "speaker": "SPEAKER_01"},
+        ],
+    },
+    {
+        "duration": 8.0,
+        "segments": [
+            {"start": 0.0, "end": 3.0, "speaker": "SPEAKER_00"},
+            {"start": 3.0, "end": 8.0, "speaker": "SPEAKER_01"},
+        ],
+    },
+]
+
 # Track requests for testing
 _request_history = []
+
+
+def make_sse_event(event_type: str, data: dict) -> str:
+    """Create an SSE event string."""
+    payload = {"type": event_type, **data}
+    return f"data: {json.dumps(payload)}\n\n"
+
+
+def generate_streaming_response(response_data: dict) -> Response:
+    """Generate a streaming SSE response with progress events.
+    
+    Emits:
+    - transcript.progress events (segment_index, total_segments, segment_end)
+    - transcript.text.delta events (text chunks)
+    - transcript.text.done event (completion)
+    """
+    def generate():
+        segments = response_data.get("segments", [])
+        total_segments = len(segments) if segments else STREAMING_SEGMENTS
+        duration = response_data.get("duration", 10.0)
+        
+        # Simulate processing each segment
+        segment_delay = PROCESSING_DELAY / total_segments
+        
+        for i, segment in enumerate(segments):
+            segment_index = i + 1
+            segment_end = segment.get("end", (segment_index / total_segments) * duration)
+            
+            # Emit progress event
+            yield make_sse_event("transcript.progress", {
+                "segment_index": segment_index,
+                "total_segments": total_segments,
+                "segment_end": segment_end,
+            })
+            
+            # Small delay to simulate processing
+            time.sleep(segment_delay)
+            
+            # Emit text delta
+            yield make_sse_event("transcript.text.delta", {
+                "delta": segment.get("text", "") + " ",
+            })
+        
+        # Emit completion event
+        yield make_sse_event("transcript.text.done", {})
+    
+    return Response(
+        generate(),
+        mimetype="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.route("/health", methods=["GET"])
@@ -107,7 +190,9 @@ def transcribe():
     """
     OpenAI-compatible transcription endpoint.
     
-    Accepts multipart file upload, returns transcription result after simulated delay.
+    Accepts multipart file upload, returns transcription result.
+    
+    If stream=true is passed, returns SSE stream with progress events.
     """
     # Check for failure simulation
     if random.random() < FAIL_RATE:
@@ -124,25 +209,74 @@ def transcribe():
     content = file.read()
     file_size = len(content)
     
+    # Check if streaming is requested
+    stream = request.form.get("stream", "false").lower() == "true"
+    
     # Log the request
     req_info = {
         "timestamp": datetime.now().isoformat(),
+        "endpoint": "transcriptions",
         "filename": filename,
         "file_size": file_size,
         "response_format": request.form.get("response_format", "json"),
         "language": request.form.get("language"),
+        "stream": stream,
     }
     _request_history.append(req_info)
     
-    # Simulate processing delay
-    time.sleep(PROCESSING_DELAY)
-    
-    # Return a canned response
+    # Select a canned response
     response = random.choice(CANNED_RESPONSES).copy()
     
     # Add some variation based on file size (larger file = longer duration)
-    duration_multiplier = max(1.0, file_size / 100000)  # Scale with file size
+    duration_multiplier = max(1.0, file_size / 100000)
     response["duration"] = response["duration"] * duration_multiplier
+    
+    if stream:
+        # Return streaming SSE response
+        return generate_streaming_response(response)
+    else:
+        # Simulate processing delay for sync mode
+        time.sleep(PROCESSING_DELAY)
+        return jsonify(response)
+
+
+@app.route("/v1/audio/diarization", methods=["POST"])
+def diarize():
+    """
+    Speaker diarization endpoint.
+    
+    Accepts multipart file upload, returns speaker segments.
+    """
+    # Check for failure simulation
+    if random.random() < FAIL_RATE:
+        return jsonify({"error": "Simulated diarization failure"}), 500
+    
+    # Get the uploaded file
+    if "file" not in request.files:
+        return jsonify({"error": "No file provided"}), 400
+    
+    file = request.files["file"]
+    filename = file.filename or "unknown"
+    
+    # Read file to get size
+    content = file.read()
+    file_size = len(content)
+    
+    # Log the request
+    req_info = {
+        "timestamp": datetime.now().isoformat(),
+        "endpoint": "diarization",
+        "filename": filename,
+        "file_size": file_size,
+        "response_format": request.form.get("response_format", "json"),
+    }
+    _request_history.append(req_info)
+    
+    # Simulate processing delay (diarization is typically slower)
+    time.sleep(PROCESSING_DELAY * 1.5)
+    
+    # Return a canned diarization response
+    response = random.choice(CANNED_DIARIZATION).copy()
     
     return jsonify(response)
 
@@ -166,23 +300,27 @@ def get_config():
     return jsonify({
         "processing_delay": PROCESSING_DELAY,
         "fail_rate": FAIL_RATE,
+        "streaming_segments": STREAMING_SEGMENTS,
     })
 
 
 @app.route("/config", methods=["POST"])
 def set_config():
     """Update mock configuration at runtime."""
-    global PROCESSING_DELAY, FAIL_RATE
+    global PROCESSING_DELAY, FAIL_RATE, STREAMING_SEGMENTS
     
     data = request.get_json() or {}
     if "processing_delay" in data:
         PROCESSING_DELAY = float(data["processing_delay"])
     if "fail_rate" in data:
         FAIL_RATE = float(data["fail_rate"])
+    if "streaming_segments" in data:
+        STREAMING_SEGMENTS = int(data["streaming_segments"])
     
     return jsonify({
         "processing_delay": PROCESSING_DELAY,
         "fail_rate": FAIL_RATE,
+        "streaming_segments": STREAMING_SEGMENTS,
     })
 
 
@@ -190,4 +328,5 @@ if __name__ == "__main__":
     print(f"Starting Mock Speaches on port {PORT}")
     print(f"Processing delay: {PROCESSING_DELAY}s")
     print(f"Fail rate: {FAIL_RATE}")
+    print(f"Streaming segments: {STREAMING_SEGMENTS}")
     app.run(host="0.0.0.0", port=PORT, threaded=True)

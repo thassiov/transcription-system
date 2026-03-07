@@ -1,49 +1,92 @@
-# Echo Worker for gaming-pc
+# Echo Worker Stack - gaming-pc deployment
 #
-# Deploys the Echo worker, connecting to the existing Speaches service.
-# The worker pulls jobs from PostgreSQL (PGQueuer) and sends audio to Speaches.
+# Deploys two containers:
+# - echo-worker: Pulls jobs from PostgreSQL, orchestrates transcription
+# - speaches: Speech-to-text (Whisper) + speaker diarization (onnx-diarization)
 #
-# Prerequisites:
-#   - Speaches already running in the worker_default network (~/echo/worker stack)
-#   - Echo broker deployed to echo.grid.local
-#   - PostgreSQL with echo database on postgres.grid.local
+# Deployed to gaming-pc at ~/echo/docker-compose.yml
+# Patches in ~/echo/patches/
+#
+# To sync changes to gaming-pc:
+#   scp deploy/docker/docker-compose.worker.yml gaming-pc:~/echo/docker-compose.yml
+#   scp worker/patches/*.sh gaming-pc:~/echo/patches/
 #
 # Usage:
-#   cd ~/echo-worker
-#   docker-compose up -d
+#   docker compose up -d
 #
-# Environment:
+# Environment variables (in .env or exported):
 #   ECHO_DB_PASSWORD - Echo database password (from 1Password)
 
-version: '3.8'
-
 services:
+  # -------------------------------------------------------------------------
+  # Echo Worker
+  # -------------------------------------------------------------------------
+  # Pulls transcription jobs from PostgreSQL (PGQueuer), sends audio to
+  # Speaches for transcription/diarization, uploads results to broker.
+  # -------------------------------------------------------------------------
   echo-worker:
     image: docker-registry.grid.local:5000/echo/worker:latest
     container_name: echo-worker
-    # Use grid.local DNS server for name resolution
     dns:
       - 10.0.0.1
-    # Expose metrics port for Prometheus scraping
     ports:
-      - "9091:9090"
+      - "9091:9090"  # Prometheus metrics
     environment:
-      # Use IPs instead of hostnames for external services (DNS not reliable in Docker)
       - ECHO_WORKER_DATABASE_URL=postgresql://echo:${ECHO_DB_PASSWORD}@10.0.0.100:5432/echo
       - ECHO_WORKER_BROKER_URL=http://10.0.0.66:8080
-      # Speaches is in the same Docker network, use container name
       - ECHO_WORKER_SPEACHES_URL=http://speaches:8000
-    networks:
-      - worker_default
+    depends_on:
+      speaches:
+        condition: service_healthy
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9090/metrics"]
+      test: ["CMD", "curl", "-f", "http://localhost:9090/health"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 30s
 
-networks:
-  # Use the existing network from the transcription worker stack
-  worker_default:
-    external: true
+  # -------------------------------------------------------------------------
+  # Speaches (Speech-to-Text + Diarization)
+  # -------------------------------------------------------------------------
+  # OpenAI-compatible Whisper API using faster-whisper.
+  # Also provides speaker diarization via onnx-diarization.
+  #
+  # PATCHES applied at startup via entrypoint:
+  # 1. speaches-vad-params.sh: Expose VAD options, emit transcription progress
+  # 2. speaches-diarization-progress.sh: Emit diarization phase progress logs
+  # -------------------------------------------------------------------------
+  speaches:
+    image: ghcr.io/speaches-ai/speaches:0.9.0-rc.3-cuda-12.4.1
+    container_name: speaches
+    environment:
+      - WHISPER__MODEL=Systran/faster-whisper-small
+      - WHISPER__DEVICE=cuda
+      - WHISPER__COMPUTE_TYPE=float16
+    volumes:
+      - hf_cache:/home/ubuntu/.cache/huggingface/hub
+      - ./patches/speaches-vad-params.sh:/patches/speaches-vad-params.sh:ro
+      - ./patches/speaches-diarization-progress.sh:/patches/speaches-diarization-progress.sh:ro
+    command: >
+      bash -c "
+        /patches/speaches-vad-params.sh &&
+        /patches/speaches-diarization-progress.sh &&
+        exec uvicorn --factory speaches.main:create_app --host 0.0.0.0 --port 8000
+      "
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+
+volumes:
+  hf_cache:

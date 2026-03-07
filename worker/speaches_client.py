@@ -1,9 +1,16 @@
 """HTTP client for Speaches transcription service."""
 
+from __future__ import annotations
+
+import json
+from collections.abc import Awaitable
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Union
 
 import httpx
+
+# Progress callback can be sync or async
+ProgressCallback = Callable[[int, int, float], Union[None, Awaitable[None]]]
 
 from worker.logging import get_logger
 
@@ -129,6 +136,103 @@ class SpeachesClient:
 
         except httpx.HTTPStatusError as e:
             raise SpeachesError(f"Transcription failed: {e.response.status_code}") from e
+        except httpx.RequestError as e:
+            raise SpeachesError(f"Connection error: {e}") from e
+
+    async def transcribe_streaming(
+        self,
+        audio_path: Path,
+        language: str | None = None,
+        progress_callback: ProgressCallback | None = None,
+    ) -> dict[str, Any]:
+        """Transcribe audio with streaming progress updates.
+
+        Uses Speaches streaming endpoint with patched progress events.
+        The patch emits `transcript.progress` events containing segment_index,
+        total_segments, and segment_end for accurate progress tracking.
+
+        IMPORTANT: Streaming only returns text deltas, not word timestamps.
+        After streaming completes, we call the sync endpoint to get the full
+        result with timestamps needed for diarization.
+
+        Args:
+            audio_path: Path to audio file
+            language: Language code or None for auto-detection
+            progress_callback: Called with (segment_index, total_segments, segment_end)
+                              for each progress event
+
+        Returns:
+            Transcription result with segments and words (from sync call)
+
+        Raises:
+            SpeachesError: If transcription fails
+        """
+        url = f"{self.base_url}/v1/audio/transcriptions"
+        log = logger.bind(audio_path=str(audio_path))
+
+        log.info("Starting streaming transcription")
+
+        try:
+            client = await self._get_client()
+
+            # Read file content for streaming request
+            with open(audio_path, "rb") as f:
+                file_content = f.read()
+
+            files = {"file": (audio_path.name, file_content, "audio/wav")}
+            data: dict[str, str] = {
+                "model": self.model,
+                "response_format": "verbose_json",
+                "timestamp_granularities[]": "word",
+                "stream": "true",
+            }
+
+            if language and language != "auto":
+                data["language"] = language
+
+            # Use streaming request
+            async with client.stream("POST", url, files=files, data=data) as response:
+                response.raise_for_status()
+
+                async for line in response.aiter_lines():
+                    if not line or not line.startswith("data: "):
+                        continue
+
+                    try:
+                        event_data = json.loads(line[6:])  # Strip "data: " prefix
+                        event_type = event_data.get("type", "")
+
+                        if event_type == "transcript.progress":
+                            segment_idx = event_data.get("segment_index", 0)
+                            total_segments = event_data.get("total_segments", 0)
+                            segment_end = event_data.get("segment_end", 0.0)
+
+                            if progress_callback and total_segments > 0:
+                                # Support both sync and async callbacks
+                                result = progress_callback(segment_idx, total_segments, segment_end)
+                                if result is not None:
+                                    await result
+
+                            log.debug(
+                                "Transcription progress",
+                                segment_index=segment_idx,
+                                total_segments=total_segments,
+                                segment_end=segment_end,
+                            )
+
+                        elif event_type == "transcript.text.done":
+                            log.info("Streaming transcription complete")
+
+                    except json.JSONDecodeError:
+                        log.warning("Failed to parse SSE event", line=line)
+
+            # Streaming only gives text deltas - we need word timestamps for diarization.
+            # Call sync endpoint to get full structured result.
+            log.info("Fetching full transcription with timestamps")
+            return await self.transcribe(audio_path, language)
+
+        except httpx.HTTPStatusError as e:
+            raise SpeachesError(f"Streaming transcription failed: {e.response.status_code}") from e
         except httpx.RequestError as e:
             raise SpeachesError(f"Connection error: {e}") from e
 

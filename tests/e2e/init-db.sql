@@ -92,25 +92,13 @@ CREATE TRIGGER update_job_progress_updated_at
     FOR EACH ROW
     EXECUTE FUNCTION update_updated_at_column();
 
--- Function to notify on job progress updates
-CREATE OR REPLACE FUNCTION notify_job_progress()
-RETURNS TRIGGER AS $$
-BEGIN
-    PERFORM pg_notify('job_progress', json_build_object(
-        'job_id', NEW.job_id,
-        'stage', NEW.stage,
-        'percent', NEW.percent,
-        'message', NEW.message
-    )::text);
-    RETURN NEW;
-END;
-$$ language 'plpgsql';
-
-DROP TRIGGER IF EXISTS job_progress_notify ON job_progress;
-CREATE TRIGGER job_progress_notify
-    AFTER INSERT OR UPDATE ON job_progress
-    FOR EACH ROW
-    EXECUTE FUNCTION notify_job_progress();
+-- NOTE: job_progress notifications are sent directly by the worker via
+-- PostgreSQL NOTIFY. The broker listens on the 'job_progress' channel
+-- and updates this table. We don't need a trigger here - it would cause
+-- a feedback loop (worker NOTIFY -> broker updates table -> trigger NOTIFY).
+--
+-- If you need to notify on table changes (e.g., for a different listener),
+-- use a different channel name like 'job_progress_db' to avoid conflicts.
 
 -- Grant permissions (for test user)
 GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO echo;
