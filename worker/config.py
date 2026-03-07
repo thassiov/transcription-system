@@ -38,10 +38,11 @@ class Settings(BaseSettings):
         description="Speaches transcription service URL",
     )
 
-    # Speaches status URL (for initialization progress)
+    # DEPRECATED: Status is now available on main speaches port via /v1/downloads/status
+    # This setting is ignored but kept for backwards compatibility
     speaches_status_url: str | None = Field(
         default=None,
-        description="Speaches status server URL (port 8001), defaults to speaches_url:8001",
+        description="DEPRECATED: Status now available on main port",
     )
 
     # Temporary directory for processing

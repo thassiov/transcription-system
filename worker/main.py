@@ -52,9 +52,8 @@ async def health_handler(request: web.Request) -> web.Response:
     settings = get_settings()
     speaches = SpeachesClient(settings.speaches_url)
 
-    # Get speaches status
-    status_url = getattr(settings, "speaches_status_url", None)
-    speaches_status = await speaches.get_init_status(status_url)
+    # Get speaches status (uses /v1/downloads/status on main port)
+    speaches_status = await speaches.get_init_status()
 
     # Worker is healthy if it can respond
     # But we include speaches status so callers know if jobs can be processed

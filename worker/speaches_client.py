@@ -67,49 +67,61 @@ class SpeachesClient:
         except Exception:
             return False
 
-    async def get_init_status(self, status_url: str | None = None) -> dict[str, Any]:
+    async def get_init_status(self) -> dict[str, Any]:
         """Get Speaches initialization status.
 
-        The status server runs on port 8001 during startup and reports
-        download progress for models.
-
-        Args:
-            status_url: Status server URL (defaults to base_url on port 8001)
+        Queries the /v1/downloads/status endpoint to check if models are
+        being downloaded. This endpoint is added by the download-status patch.
 
         Returns:
             Status dict with keys:
-            - status: "initializing" | "ready" | "error"
-            - step: Current step (e.g., "downloading", "applying_patches")
+            - status: "initializing" | "ready" | "unavailable" | "error"
             - message: Human-readable status message
-            - models: {"total": N, "completed": N, "current": "model-name"}
-
-            Returns {"status": "ready"} if status server is not available
-            (assumes speaches is already initialized).
+            - download: Download progress (if downloading), includes:
+                - is_downloading: bool
+                - current_model: model ID being downloaded
+                - progress: {percent, files_done, files_total, bytes_done, bytes_total, speed_bps, eta_seconds}
         """
-        if status_url is None:
-            # Replace port in base_url with 8001
-            status_url = self.base_url.rsplit(":", 1)[0] + ":8001"
-
         try:
             client = await self._get_client()
-            response = await client.get(
-                f"{status_url}/status",
-                timeout=httpx.Timeout(5.0),  # Short timeout for status check
+
+            # First check if server is up
+            health_response = await client.get(
+                f"{self.base_url}/health",
+                timeout=httpx.Timeout(5.0),
             )
-            if response.status_code == 200:
-                return response.json()
-            else:
-                # Status server not available, check if main server is up
-                if await self.check_health():
-                    return {"status": "ready", "message": "Speaches is healthy"}
+
+            if health_response.status_code != 200:
+                return {"status": "unavailable", "message": "Health check failed"}
+
+            # Check download status
+            download_response = await client.get(
+                f"{self.base_url}/v1/downloads/status",
+                timeout=httpx.Timeout(5.0),
+            )
+
+            if download_response.status_code == 200:
+                download_status = download_response.json()
+
+                if download_status.get("is_downloading"):
+                    model = download_status.get("current_model", "unknown")
+                    progress = download_status.get("progress", {})
+                    percent = progress.get("percent", 0)
+                    return {
+                        "status": "initializing",
+                        "message": f"Downloading {model} ({percent}%)",
+                        "download": download_status,
+                    }
                 else:
-                    return {"status": "unknown", "message": "Cannot determine status"}
-        except httpx.ConnectError:
-            # Status server not running, check main health
-            if await self.check_health():
-                return {"status": "ready", "message": "Speaches is healthy"}
+                    return {"status": "ready", "message": "Speaches is ready"}
+            elif download_response.status_code == 404:
+                # Endpoint not available (patch not applied), assume ready if health passed
+                return {"status": "ready", "message": "Speaches is healthy (no download status)"}
             else:
-                return {"status": "unavailable", "message": "Speaches not reachable"}
+                return {"status": "ready", "message": "Speaches is healthy"}
+
+        except httpx.ConnectError:
+            return {"status": "unavailable", "message": "Speaches not reachable"}
         except Exception as e:
             return {"status": "error", "message": str(e)}
 

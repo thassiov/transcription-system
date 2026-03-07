@@ -23,8 +23,8 @@
 #   ssh 'thassio victor'@10.0.0.158 'wsl -d Ubuntu -e bash -lc "
 #     cd ~/echo && docker compose -f docker-compose.speaches.yml up -d"'
 #
-#   # Check initialization status
-#   curl http://10.0.0.158:8001/status
+#   # Check initialization status (download progress)
+#   curl http://10.0.0.158:8000/v1/downloads/status
 #
 #   # Verify from portus (only works after ready)
 #   curl http://10.0.0.158:8000/health
@@ -43,8 +43,7 @@ services:
     image: ghcr.io/speaches-ai/speaches:0.9.0-rc.3-cuda-12.4.1
     container_name: speaches
     ports:
-      - "8000:8000"  # Main API (speaches)
-      - "8001:8001"  # Status API (initialization progress)
+      - "8000:8000"  # Main API (speaches) - includes /v1/downloads/status
     environment:
       - WHISPER__MODEL=Systran/faster-whisper-small
       - WHISPER__DEVICE=cuda
