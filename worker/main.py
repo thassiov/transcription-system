@@ -6,8 +6,6 @@ import signal
 import sys
 import time
 import uuid
-from contextlib import asynccontextmanager
-from typing import AsyncIterator
 
 import asyncpg
 from aiohttp import web
@@ -88,7 +86,7 @@ async def start_metrics_server(port: int = 9090) -> web.AppRunner:
     runner = web.AppRunner(app)
     await runner.setup()
 
-    site = web.TCPSite(runner, "0.0.0.0", port)  # noqa: S104
+    site = web.TCPSite(runner, "0.0.0.0", port)
     await site.start()
 
     logger.info("Metrics server started", port=port)
@@ -128,7 +126,9 @@ async def create_worker(conn: asyncpg.Connection, db_url: str) -> PgQueuer:
 
         # Parse payload
         try:
-            payload = json.loads(job.payload.decode() if isinstance(job.payload, bytes) else job.payload)
+            payload = json.loads(
+                job.payload.decode() if isinstance(job.payload, bytes) else job.payload
+            )
         except (json.JSONDecodeError, AttributeError) as e:
             log.error("Invalid job payload", error=str(e))
             JOBS_PROCESSED_TOTAL.labels(status="failed").inc()

@@ -117,10 +117,9 @@ def generate_txt(
         if include_timestamps:
             parts.append(f"[{_format_timestamp_txt(start)}]")
 
-        if include_speakers and speaker:
-            if speaker != current_speaker:
-                parts.append(f"[{speaker}]")
-                current_speaker = speaker
+        if include_speakers and speaker and speaker != current_speaker:
+            parts.append(f"[{speaker}]")
+            current_speaker = speaker
 
         parts.append(text)
         lines.append(" ".join(parts))

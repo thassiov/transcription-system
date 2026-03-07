@@ -2,8 +2,6 @@
 
 from pathlib import Path
 
-import pytest
-
 from broker.config import Settings
 
 
@@ -41,9 +39,7 @@ class TestSettings:
 
     def test_database_url_validation(self) -> None:
         """Test that database URL is validated."""
-        settings = Settings(
-            database_url="postgresql://user:pass@host:5432/db"
-        )
+        settings = Settings(database_url="postgresql://user:pass@host:5432/db")
         assert "postgresql" in str(settings.database_url)
 
     def test_env_prefix(self) -> None:

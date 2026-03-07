@@ -1,6 +1,5 @@
 """Tests for client main module and CLI."""
 
-import argparse
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 

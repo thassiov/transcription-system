@@ -111,8 +111,7 @@ class FileProcessor:
         if not self.is_allowed_extension(original_name):
             ext = Path(original_name).suffix
             raise FileProcessingError(
-                f"File type '{ext}' not supported. "
-                f"Allowed: {', '.join(sorted(ALLOWED_EXTENSIONS))}"
+                f"File type '{ext}' not supported. Allowed: {', '.join(sorted(ALLOWED_EXTENSIONS))}"
             )
 
         # Compute checksum

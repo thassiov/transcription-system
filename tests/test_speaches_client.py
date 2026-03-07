@@ -5,12 +5,9 @@ Tests the SpeachesClient streaming transcription with progress events.
 """
 
 import json
-from pathlib import Path
-from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
-
 
 # ---------------------------------------------------------------------------
 # Test fixtures and helpers
@@ -70,11 +67,14 @@ def make_sse_line(event_type: str, data: dict) -> str:
 
 def make_progress_event(segment_index: int, total_segments: int, segment_end: float) -> str:
     """Create a transcript.progress SSE event."""
-    return make_sse_line("transcript.progress", {
-        "segment_index": segment_index,
-        "total_segments": total_segments,
-        "segment_end": segment_end,
-    })
+    return make_sse_line(
+        "transcript.progress",
+        {
+            "segment_index": segment_index,
+            "total_segments": total_segments,
+            "segment_end": segment_end,
+        },
+    )
 
 
 @pytest.fixture
@@ -199,7 +199,9 @@ class TestStreamingProgressCallback:
         """Test that async progress callbacks are awaited."""
         callback_calls: list[int] = []
 
-        async def async_progress_callback(segment_index: int, total_segments: int, segment_end: float):
+        async def async_progress_callback(
+            segment_index: int, total_segments: int, segment_end: float
+        ):
             callback_calls.append(segment_index)
 
         stream_response = MockStreamResponse(streaming_events)
@@ -227,13 +229,16 @@ class TestStreamingProgressCallback:
     async def test_no_callback_when_total_segments_zero(self):
         """Progress callback should not be called if total_segments is 0."""
         events = [
-            make_sse_line("transcript.progress", {
-                "segment_index": 1,
-                "total_segments": 0,  # Invalid
-                "segment_end": 2.5,
-            }),
+            make_sse_line(
+                "transcript.progress",
+                {
+                    "segment_index": 1,
+                    "total_segments": 0,  # Invalid
+                    "segment_end": 2.5,
+                },
+            ),
         ]
-        
+
         callback_calls: list[int] = []
 
         def progress_callback(segment_index: int, total_segments: int, segment_end: float):
@@ -268,7 +273,15 @@ class TestStreamingEventParsing:
             "",
             "event: progress",
             ": comment",
-            "data: " + json.dumps({"type": "transcript.progress", "segment_index": 1, "total_segments": 2, "segment_end": 1.0}),
+            "data: "
+            + json.dumps(
+                {
+                    "type": "transcript.progress",
+                    "segment_index": 1,
+                    "total_segments": 2,
+                    "segment_end": 1.0,
+                }
+            ),
         ]
 
         callback_calls: list[int] = []
@@ -393,7 +406,8 @@ class TestProgressEventData:
         """Missing fields should default to 0."""
         events = [
             "data: " + json.dumps({"type": "transcript.progress"}),  # No fields
-            "data: " + json.dumps({"type": "transcript.progress", "segment_index": 1}),  # Missing others
+            "data: "
+            + json.dumps({"type": "transcript.progress", "segment_index": 1}),  # Missing others
         ]
 
         results: list[tuple[int, int, float]] = []
@@ -406,11 +420,13 @@ class TestProgressEventData:
                 if line and line.startswith("data: "):
                     event_data = json.loads(line[6:])
                     if event_data.get("type") == "transcript.progress":
-                        results.append((
-                            event_data.get("segment_index", 0),
-                            event_data.get("total_segments", 0),
-                            event_data.get("segment_end", 0.0),
-                        ))
+                        results.append(
+                            (
+                                event_data.get("segment_index", 0),
+                                event_data.get("total_segments", 0),
+                                event_data.get("segment_end", 0.0),
+                            )
+                        )
 
         assert results[0] == (0, 0, 0.0)
         assert results[1] == (1, 0, 0.0)

@@ -40,9 +40,7 @@ class TestBrokerClient:
         assert client._client is None
 
     @pytest.mark.asyncio
-    async def test_client_property_raises_outside_context(
-        self, mock_settings: None
-    ) -> None:
+    async def test_client_property_raises_outside_context(self, mock_settings: None) -> None:
         """Test that client property raises outside context."""
         client = BrokerClient()
         with pytest.raises(RuntimeError, match="must be used as async context manager"):
@@ -70,9 +68,7 @@ class TestBrokerClient:
         """Test failed health check."""
         import respx
 
-        respx.get("http://test-broker:8080/health").mock(
-            return_value=httpx.Response(500)
-        )
+        respx.get("http://test-broker:8080/health").mock(return_value=httpx.Response(500))
 
         async with BrokerClient() as client:
             result = await client.health_check()
@@ -183,14 +179,17 @@ class TestBrokerClientUpload:
         import respx
 
         respx.post("http://test-broker:8080/upload").mock(
-            return_value=httpx.Response(202, json={
-                "job_id": "job-123",
-                "status": "queued",
-                "original_name": "test.wav",
-                "duration_seconds": 60.0,
-                "file_size_bytes": 44,
-                "message": "Queued",
-            })
+            return_value=httpx.Response(
+                202,
+                json={
+                    "job_id": "job-123",
+                    "status": "queued",
+                    "original_name": "test.wav",
+                    "duration_seconds": 60.0,
+                    "file_size_bytes": 44,
+                    "message": "Queued",
+                },
+            )
         )
 
         # Create test file
@@ -211,14 +210,17 @@ class TestBrokerClientUpload:
         import respx
 
         respx.post("http://test-broker:8080/upload").mock(
-            return_value=httpx.Response(202, json={
-                "job_id": "job-123",
-                "status": "queued",
-                "original_name": "custom.wav",
-                "duration_seconds": None,
-                "file_size_bytes": 44,
-                "message": "",
-            })
+            return_value=httpx.Response(
+                202,
+                json={
+                    "job_id": "job-123",
+                    "status": "queued",
+                    "original_name": "custom.wav",
+                    "duration_seconds": None,
+                    "file_size_bytes": 44,
+                    "message": "",
+                },
+            )
         )
 
         audio_file = tmp_path / "test.wav"
@@ -258,23 +260,24 @@ class TestBrokerClientGetJob:
     """Test BrokerClient get_job method."""
 
     @pytest.mark.asyncio
-    async def test_get_job_success(
-        self, mock_settings: None, respx_mock: pytest.fixture
-    ) -> None:
+    async def test_get_job_success(self, mock_settings: None, respx_mock: pytest.fixture) -> None:
         """Test getting job status."""
         import respx
 
         respx.get("http://test-broker:8080/jobs/job-123").mock(
-            return_value=httpx.Response(200, json={
-                "job_id": "job-123",
-                "status": "successful",
-                "original_name": "test.wav",
-                "duration_seconds": 60.0,
-                "created_at": "2026-03-05T10:00:00Z",
-                "completed_at": "2026-03-05T10:01:00Z",
-                "processing_time_seconds": 60.0,
-                "result": {"word_count": 100},
-            })
+            return_value=httpx.Response(
+                200,
+                json={
+                    "job_id": "job-123",
+                    "status": "successful",
+                    "original_name": "test.wav",
+                    "duration_seconds": 60.0,
+                    "created_at": "2026-03-05T10:00:00Z",
+                    "completed_at": "2026-03-05T10:01:00Z",
+                    "processing_time_seconds": 60.0,
+                    "result": {"word_count": 100},
+                },
+            )
         )
 
         async with BrokerClient() as client:
@@ -284,15 +287,11 @@ class TestBrokerClientGetJob:
         assert result.status == "successful"
 
     @pytest.mark.asyncio
-    async def test_get_job_not_found(
-        self, mock_settings: None, respx_mock: pytest.fixture
-    ) -> None:
+    async def test_get_job_not_found(self, mock_settings: None, respx_mock: pytest.fixture) -> None:
         """Test getting non-existent job."""
         import respx
 
-        respx.get("http://test-broker:8080/jobs/missing").mock(
-            return_value=httpx.Response(404)
-        )
+        respx.get("http://test-broker:8080/jobs/missing").mock(return_value=httpx.Response(404))
 
         async with BrokerClient() as client:
             with pytest.raises(BrokerError) as exc_info:
@@ -313,19 +312,20 @@ class TestBrokerClientBatchStatus:
         assert result == {}
 
     @pytest.mark.asyncio
-    async def test_batch_success(
-        self, mock_settings: None, respx_mock: pytest.fixture
-    ) -> None:
+    async def test_batch_success(self, mock_settings: None, respx_mock: pytest.fixture) -> None:
         """Test batch status check."""
         import respx
 
         respx.post("http://test-broker:8080/jobs/batch").mock(
-            return_value=httpx.Response(200, json={
-                "jobs": {
-                    "job-1": {"status": "successful"},
-                    "job-2": {"status": "queued"},
-                }
-            })
+            return_value=httpx.Response(
+                200,
+                json={
+                    "jobs": {
+                        "job-1": {"status": "successful"},
+                        "job-2": {"status": "queued"},
+                    }
+                },
+            )
         )
 
         async with BrokerClient() as client:
@@ -340,24 +340,25 @@ class TestBrokerClientDownloadResult:
     """Test BrokerClient download_result method."""
 
     @pytest.mark.asyncio
-    async def test_download_success(
-        self, mock_settings: None, respx_mock: pytest.fixture
-    ) -> None:
+    async def test_download_success(self, mock_settings: None, respx_mock: pytest.fixture) -> None:
         """Test downloading transcription results."""
         import respx
 
         # Mock job status
         respx.get("http://test-broker:8080/jobs/job-123").mock(
-            return_value=httpx.Response(200, json={
-                "job_id": "job-123",
-                "status": "successful",
-                "original_name": "test.wav",
-                "duration_seconds": 60.0,
-                "created_at": "2026-03-05T10:00:00Z",
-                "completed_at": "2026-03-05T10:01:00Z",
-                "processing_time_seconds": 60.0,
-                "result": {"language_detected": "en", "word_count": 100},
-            })
+            return_value=httpx.Response(
+                200,
+                json={
+                    "job_id": "job-123",
+                    "status": "successful",
+                    "original_name": "test.wav",
+                    "duration_seconds": 60.0,
+                    "created_at": "2026-03-05T10:00:00Z",
+                    "completed_at": "2026-03-05T10:01:00Z",
+                    "processing_time_seconds": 60.0,
+                    "result": {"language_detected": "en", "word_count": 100},
+                },
+            )
         )
 
         # Mock result download
@@ -387,11 +388,14 @@ class TestBrokerClientDownloadResult:
         import respx
 
         respx.get("http://test-broker:8080/jobs/job-123").mock(
-            return_value=httpx.Response(200, json={
-                "job_id": "job-123",
-                "status": "failed",
-                "original_name": "test.wav",
-            })
+            return_value=httpx.Response(
+                200,
+                json={
+                    "job_id": "job-123",
+                    "status": "failed",
+                    "original_name": "test.wav",
+                },
+            )
         )
 
         async with BrokerClient() as client:
@@ -410,11 +414,14 @@ class TestBrokerClientProgress:
         import respx
 
         respx.get("http://test-broker:8080/jobs/job-123/progress").mock(
-            return_value=httpx.Response(200, json={
-                "stage": "transcribing",
-                "percent": 45,
-                "message": "Processing...",
-            })
+            return_value=httpx.Response(
+                200,
+                json={
+                    "stage": "transcribing",
+                    "percent": 45,
+                    "message": "Processing...",
+                },
+            )
         )
 
         async with BrokerClient() as client:

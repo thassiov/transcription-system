@@ -1,7 +1,5 @@
 """Tests for worker metrics."""
 
-import pytest
-
 from worker.metrics import (
     AUDIO_DURATION_SECONDS_TOTAL,
     AUDIO_FILE_SIZE_BYTES_TOTAL,

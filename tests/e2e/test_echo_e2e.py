@@ -11,10 +11,10 @@ Tests the full pipeline:
 
 Prerequisites:
     docker compose -f tests/e2e/docker-compose.yml up -d --build
-    
+
 Run:
     pytest tests/e2e/test_echo_e2e.py -v
-    
+
 Cleanup:
     docker compose -f tests/e2e/docker-compose.yml down -v
 """
@@ -22,7 +22,6 @@ Cleanup:
 import json
 import os
 import time
-from pathlib import Path
 
 import httpx
 import psycopg2
@@ -85,6 +84,7 @@ def db_connection():
 def _wait_for_jobs_to_complete(db_connection, timeout=30):
     """Wait for all in-progress jobs to complete before cleaning."""
     import time
+
     start = time.time()
     while time.time() - start < timeout:
         with db_connection.cursor() as cur:
@@ -138,13 +138,22 @@ def sample_audio():
     data = b"data"
     data_size = (1000).to_bytes(4, "little")
 
-    wav_content = (
-        riff + file_size + wave +
-        fmt + fmt_size + audio_format + num_channels +
-        sample_rate + byte_rate + block_align + bits_per_sample +
-        data + data_size + b"\x00" * 1000
+    return (
+        riff
+        + file_size
+        + wave
+        + fmt
+        + fmt_size
+        + audio_format
+        + num_channels
+        + sample_rate
+        + byte_rate
+        + block_align
+        + bits_per_sample
+        + data
+        + data_size
+        + b"\x00" * 1000
     )
-    return wav_content
 
 
 @pytest.fixture
@@ -165,7 +174,7 @@ def wait_for_job_completion(
     timeout: float = JOB_TIMEOUT,
 ) -> dict:
     """Wait for a job to complete or fail.
-    
+
     Returns the final job status.
     """
     start = time.time()
@@ -256,9 +265,7 @@ class TestFullPipeline:
     """Test the complete transcription pipeline."""
 
     @pytest.mark.timeout(60)
-    def test_upload_process_download(
-        self, stack_available, clean_db, http_client, sample_audio
-    ):
+    def test_upload_process_download(self, stack_available, clean_db, http_client, sample_audio):
         """Test full pipeline: upload -> process -> download."""
         # 1. Upload file
         files = {"file": ("test-pipeline.wav", sample_audio, "audio/wav")}
@@ -288,9 +295,7 @@ class TestFullPipeline:
         assert "text" in result or "segments" in result
 
     @pytest.mark.timeout(60)
-    def test_multiple_jobs_sequential(
-        self, stack_available, clean_db, http_client, sample_audio
-    ):
+    def test_multiple_jobs_sequential(self, stack_available, clean_db, http_client, sample_audio):
         """Test processing multiple jobs sequentially."""
         job_ids = []
 
@@ -520,7 +525,7 @@ class TestProgressReporting:
         """Test that progress percentages are per-stage (0-100), not overall job."""
         # This test verifies the fix for the percentage mapping bug.
         # Each stage should report its own 0-100%, not mapped to overall job %.
-        
+
         # Upload file
         files = {"file": ("test-stage-progress.wav", sample_audio, "audio/wav")}
         response = http_client.post(f"{BROKER_URL}/upload", files=files)
@@ -547,7 +552,7 @@ class TestProgressReporting:
         self, stack_available, clean_db, db_connection, http_client, sample_audio
     ):
         """Test that progress updates don't cause feedback loop (no duplicate notifications).
-        
+
         The old DB trigger would re-NOTIFY when broker updated the job_progress table,
         causing notification spam. This test verifies the fix.
         """
@@ -577,9 +582,7 @@ class TestDiarization:
     """Test diarization functionality."""
 
     @pytest.mark.timeout(60)
-    def test_diarization_enabled(
-        self, stack_available, clean_db, http_client, sample_audio
-    ):
+    def test_diarization_enabled(self, stack_available, clean_db, http_client, sample_audio):
         """Test that diarization runs when enabled (default)."""
         files = {"file": ("test-diarize.wav", sample_audio, "audio/wav")}
         data = {"options": '{"diarize": true}'}
@@ -604,9 +607,7 @@ class TestDiarization:
         assert "speakers" in result or "segments" in result
 
     @pytest.mark.timeout(60)
-    def test_diarization_disabled(
-        self, stack_available, clean_db, http_client, sample_audio
-    ):
+    def test_diarization_disabled(self, stack_available, clean_db, http_client, sample_audio):
         """Test that diarization can be disabled."""
         files = {"file": ("test-no-diarize.wav", sample_audio, "audio/wav")}
         data = {"options": '{"diarize": false}'}
@@ -627,7 +628,7 @@ class TestDiarization:
 
 class TestStreamingTranscription:
     """Test streaming transcription with progress events.
-    
+
     These tests directly call Speaches endpoints to verify streaming/diarization
     capabilities. They are designed for mock Speaches and may not work with real
     Speaches due to differences in API behavior.
@@ -667,7 +668,9 @@ class TestStreamingTranscription:
         done_events = [e for e in events if e.get("type") == "transcript.text.done"]
         assert len(done_events) == 1
 
-    @pytest.mark.skip(reason="Mock-only test: real Speaches returns no speakers for tiny test files")
+    @pytest.mark.skip(
+        reason="Mock-only test: real Speaches returns no speakers for tiny test files"
+    )
     def test_mock_speaches_diarization_endpoint(self, stack_available, http_client, sample_audio):
         """Test that mock Speaches supports diarization."""
         files = {"file": ("test-diarize-mock.wav", sample_audio, "audio/wav")}

@@ -17,7 +17,6 @@ class OrganizeError(Exception):
     """Raised when output organization fails."""
 
 
-
 def organize_output(
     original_path: Path,
     result: TranscriptionResult,
@@ -129,7 +128,9 @@ def build_metadata(original_path: Path, result: TranscriptionResult) -> dict:
         "processing": {
             "submitted_at": result.metadata.get("processing", {}).get("created_at"),
             "completed_at": result.metadata.get("processing", {}).get("completed_at"),
-            "processing_time_seconds": result.metadata.get("processing", {}).get("processing_time_seconds"),
+            "processing_time_seconds": result.metadata.get("processing", {}).get(
+                "processing_time_seconds"
+            ),
             "organized_at": datetime.now(UTC).isoformat(),
         },
         "result": {

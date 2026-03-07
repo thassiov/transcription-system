@@ -84,9 +84,7 @@ class TestOrganizeOutput:
         json_content = (output_dir / "transcript.json").read_text()
         assert json_content == '{"segments": []}'
 
-    def test_saves_metadata(
-        self, data_dir: Path, sample_result: TranscriptionResult
-    ) -> None:
+    def test_saves_metadata(self, data_dir: Path, sample_result: TranscriptionResult) -> None:
         """Test that metadata file is saved."""
         video = data_dir / "recording.mp4"
         video.write_bytes(b"video content")

@@ -5,10 +5,8 @@ Tests the ProgressReporter class and its stage-based percentage reporting.
 """
 
 import json
-from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-
 
 # ---------------------------------------------------------------------------
 # Mock the progress module dependencies
@@ -17,7 +15,7 @@ import pytest
 
 class MockProgressReporter:
     """Test implementation of ProgressReporter without database dependencies.
-    
+
     This mirrors the actual ProgressReporter interface but captures
     all progress reports for assertion.
     """
@@ -126,12 +124,12 @@ class TestProgressReporterStages:
         await progress.transcribing(100)
 
         assert len(progress.reports) == 5
-        
+
         # Verify percentages are NOT mapped (old bug was: 10 + percent * 0.5)
-        assert progress.reports[0]["percent"] == 0    # Not 10
-        assert progress.reports[1]["percent"] == 25   # Not 22
-        assert progress.reports[2]["percent"] == 50   # Not 35
-        assert progress.reports[3]["percent"] == 75   # Not 47
+        assert progress.reports[0]["percent"] == 0  # Not 10
+        assert progress.reports[1]["percent"] == 25  # Not 22
+        assert progress.reports[2]["percent"] == 50  # Not 35
+        assert progress.reports[3]["percent"] == 75  # Not 47
         assert progress.reports[4]["percent"] == 100  # Not 60
 
     @pytest.mark.asyncio
@@ -141,9 +139,9 @@ class TestProgressReporterStages:
         await progress.diarizing(100)
 
         assert len(progress.reports) == 2
-        
+
         # Verify percentages are NOT mapped (old bug was: 60 + percent * 0.3)
-        assert progress.reports[0]["percent"] == 0    # Not 60
+        assert progress.reports[0]["percent"] == 0  # Not 60
         assert progress.reports[1]["percent"] == 100  # Not 90
 
     @pytest.mark.asyncio
@@ -219,7 +217,7 @@ class TestProgressReporterPayload:
 
         assert len(progress.reports) == 1
         report = progress.reports[0]
-        
+
         assert report["job_id"] == "test-job-123"
         assert report["stage"] == "transcribing"
         assert report["percent"] == 42
@@ -232,7 +230,7 @@ class TestProgressReporterPayload:
 
         assert len(progress.notifications) == 1
         parsed = json.loads(progress.notifications[0])
-        
+
         assert parsed["job_id"] == "test-job-123"
         assert parsed["stage"] == "transcribing"
         assert parsed["percent"] == 50
@@ -254,32 +252,39 @@ class TestProgressReporterFullPipeline:
         # Download
         await progress.downloading(0)
         await progress.downloading(100)
-        
+
         # Transcribe with granular progress
         await progress.transcribing(0)
         await progress.transcribing(25)
         await progress.transcribing(50)
         await progress.transcribing(75)
         await progress.transcribing(100)
-        
+
         # Diarize (only start/end since no streaming progress)
         await progress.diarizing(0)
         await progress.diarizing(100)
-        
+
         # Upload
         await progress.uploading(0)
         await progress.uploading(100)
-        
+
         # Complete
         await progress.complete()
 
         # Verify stage order
         stages = [r["stage"] for r in progress.reports]
         assert stages == [
-            "downloading", "downloading",  # 0, 100
-            "transcribing", "transcribing", "transcribing", "transcribing", "transcribing",  # 0, 25, 50, 75, 100
-            "diarizing", "diarizing",  # 0, 100
-            "uploading", "uploading",  # 0, 100
+            "downloading",
+            "downloading",  # 0, 100
+            "transcribing",
+            "transcribing",
+            "transcribing",
+            "transcribing",
+            "transcribing",  # 0, 25, 50, 75, 100
+            "diarizing",
+            "diarizing",  # 0, 100
+            "uploading",
+            "uploading",  # 0, 100
             "complete",
         ]
 

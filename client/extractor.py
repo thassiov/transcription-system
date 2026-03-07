@@ -29,7 +29,6 @@ class ExtractionError(Exception):
     """Raised when audio extraction fails."""
 
 
-
 async def get_media_info(input_path: Path) -> dict:
     """Get media information using ffprobe.
 

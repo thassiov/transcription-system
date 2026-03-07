@@ -1,6 +1,5 @@
 """Transcription job processing logic."""
 
-import json
 import shutil
 import time
 from pathlib import Path
@@ -107,6 +106,7 @@ async def process_job(
 
         # 3. Diarize if requested
         if diarize:
+
             async def on_diarization_progress(phase: str, status: str, percent: int) -> None:
                 """Report diarization phase progress."""
                 phase_names = {

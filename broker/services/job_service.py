@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
-from typing import Any
-from uuid import UUID
+from typing import TYPE_CHECKING, Any
 
 from pgqueuer import AsyncpgDriver, Queries
 
@@ -22,6 +21,9 @@ from broker.models import (
     QueueStats,
     UploadOptions,
 )
+
+if TYPE_CHECKING:
+    from uuid import UUID
 
 logger = get_logger(__name__)
 
@@ -643,11 +645,10 @@ class JobService:
         Returns:
             Job ID (integer) or None if not found
         """
-        result = await fetch_val(
+        return await fetch_val(
             "SELECT job_id FROM job_metadata WHERE file_id = $1",
             file_id,
         )
-        return result
 
 
 # Global instance

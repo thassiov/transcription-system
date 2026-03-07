@@ -71,6 +71,7 @@ class TestFileProcessor:
 # Integration tests that require ffmpeg would be marked with @pytest.mark.integration
 # and skipped in CI if ffmpeg is not available
 
+
 @pytest.mark.integration
 class TestFileProcessorIntegration:
     """Integration tests for FileProcessor.
@@ -88,9 +89,8 @@ class TestFileProcessorIntegration:
         """Test processing an audio file."""
         from uuid import uuid4
 
-        processor = FileProcessor(settings=test_settings, storage=storage_service)
-        file_id = uuid4()
+        FileProcessor(settings=test_settings, storage=storage_service)
+        uuid4()
 
         # This would fail without actual ffmpeg
         # Skipped in unit tests
-        pass

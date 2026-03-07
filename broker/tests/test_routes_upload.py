@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
@@ -68,7 +67,7 @@ class TestUploadEndpoint:
 
     def test_upload_audio_file(self, client_for_upload, sample_audio_content):
         """Test uploading an audio file."""
-        client, mock_fp, mock_js, _ = client_for_upload
+        client, _mock_fp, _mock_js, _ = client_for_upload
 
         response = client.post(
             "/upload",
@@ -84,7 +83,7 @@ class TestUploadEndpoint:
 
     def test_upload_video_file(self, client_for_upload):
         """Test uploading a video file."""
-        client, mock_fp, mock_js, _ = client_for_upload
+        client, _mock_fp, _mock_js, _ = client_for_upload
 
         # Minimal video-like content
         video_content = b"\x00" * 1024
@@ -98,7 +97,7 @@ class TestUploadEndpoint:
 
     def test_upload_with_options(self, client_for_upload, sample_audio_content):
         """Test uploading with custom options."""
-        client, mock_fp, mock_js, _ = client_for_upload
+        client, _mock_fp, _mock_js, _ = client_for_upload
 
         options = '{"language": "en", "diarize": false, "priority": 10}'
 

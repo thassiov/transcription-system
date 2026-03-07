@@ -1,6 +1,5 @@
 """Tests for audio extraction."""
 
-import asyncio
 import json
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -70,9 +69,7 @@ class TestGetMediaInfo:
 
         with patch("asyncio.create_subprocess_exec") as mock_exec:
             mock_proc = AsyncMock()
-            mock_proc.communicate = AsyncMock(
-                return_value=(b"", b"Error: invalid input")
-            )
+            mock_proc.communicate = AsyncMock(return_value=(b"", b"Error: invalid input"))
             mock_proc.returncode = 1
             mock_exec.return_value = mock_proc
 
@@ -87,9 +84,7 @@ class TestGetMediaInfo:
 
         with patch("asyncio.create_subprocess_exec") as mock_exec:
             mock_proc = AsyncMock()
-            mock_proc.communicate = AsyncMock(
-                return_value=(b"not valid json", b"")
-            )
+            mock_proc.communicate = AsyncMock(return_value=(b"not valid json", b""))
             mock_proc.returncode = 0
             mock_exec.return_value = mock_proc
 
@@ -101,9 +96,7 @@ class TestGetDuration:
     """Test get_duration function."""
 
     @pytest.mark.asyncio
-    async def test_duration_from_format(
-        self, mock_settings: None, tmp_path: Path
-    ) -> None:
+    async def test_duration_from_format(self, mock_settings: None, tmp_path: Path) -> None:
         """Test getting duration from format section."""
         input_file = tmp_path / "video.mp4"
         input_file.touch()
@@ -118,9 +111,7 @@ class TestGetDuration:
             assert duration == 120.5
 
     @pytest.mark.asyncio
-    async def test_duration_from_stream(
-        self, mock_settings: None, tmp_path: Path
-    ) -> None:
+    async def test_duration_from_stream(self, mock_settings: None, tmp_path: Path) -> None:
         """Test getting duration from audio stream."""
         input_file = tmp_path / "video.mp4"
         input_file.touch()
@@ -137,9 +128,7 @@ class TestGetDuration:
             assert duration == 90.0
 
     @pytest.mark.asyncio
-    async def test_no_duration_raises(
-        self, mock_settings: None, tmp_path: Path
-    ) -> None:
+    async def test_no_duration_raises(self, mock_settings: None, tmp_path: Path) -> None:
         """Test that missing duration raises ExtractionError."""
         input_file = tmp_path / "video.mp4"
         input_file.touch()
@@ -158,9 +147,7 @@ class TestExtractAudio:
     """Test extract_audio function."""
 
     @pytest.mark.asyncio
-    async def test_extraction_success(
-        self, mock_settings: None, tmp_path: Path
-    ) -> None:
+    async def test_extraction_success(self, mock_settings: None, tmp_path: Path) -> None:
         """Test successful audio extraction."""
         input_file = tmp_path / "video.mp4"
         input_file.touch()
@@ -205,9 +192,7 @@ class TestExtractAudio:
                     assert result.format == "wav"
 
     @pytest.mark.asyncio
-    async def test_extraction_failure(
-        self, mock_settings: None, tmp_path: Path
-    ) -> None:
+    async def test_extraction_failure(self, mock_settings: None, tmp_path: Path) -> None:
         """Test that ffmpeg failure raises ExtractionError."""
         input_file = tmp_path / "video.mp4"
         input_file.touch()
@@ -221,9 +206,7 @@ class TestExtractAudio:
                 mock_proc = AsyncMock()
                 mock_proc.stdout = MagicMock()
                 mock_proc.stdout.readline = AsyncMock(return_value=b"")
-                mock_proc.communicate = AsyncMock(
-                    return_value=(b"", b"Error encoding")
-                )
+                mock_proc.communicate = AsyncMock(return_value=(b"", b"Error encoding"))
                 mock_proc.returncode = 1
                 mock_exec.return_value = mock_proc
 

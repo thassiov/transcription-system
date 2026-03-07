@@ -2,7 +2,7 @@
 
 import json
 import re
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -11,7 +11,7 @@ from worker.progress import PROGRESS_CHANNEL, ProgressReporter
 
 def extract_payload_from_notify(call_args) -> dict:
     """Extract JSON payload from NOTIFY SQL call args.
-    
+
     The SQL is: NOTIFY channel, 'json_payload'
     """
     sql = call_args[0][0]
@@ -117,9 +117,7 @@ class TestStageHelpers:
     """Test stage-specific helper methods."""
 
     @pytest.mark.asyncio
-    async def test_downloading(
-        self, reporter: ProgressReporter, mock_conn: AsyncMock
-    ) -> None:
+    async def test_downloading(self, reporter: ProgressReporter, mock_conn: AsyncMock) -> None:
         """Test downloading helper."""
         await reporter.downloading(50)
 
@@ -149,9 +147,7 @@ class TestStageHelpers:
         assert payload["stage"] == "diarizing"
 
     @pytest.mark.asyncio
-    async def test_uploading(
-        self, reporter: ProgressReporter, mock_conn: AsyncMock
-    ) -> None:
+    async def test_uploading(self, reporter: ProgressReporter, mock_conn: AsyncMock) -> None:
         """Test uploading helper."""
         await reporter.uploading(50)
 
@@ -161,9 +157,7 @@ class TestStageHelpers:
         assert payload["percent"] == 50
 
     @pytest.mark.asyncio
-    async def test_complete(
-        self, reporter: ProgressReporter, mock_conn: AsyncMock
-    ) -> None:
+    async def test_complete(self, reporter: ProgressReporter, mock_conn: AsyncMock) -> None:
         """Test complete helper."""
         await reporter.complete()
 
@@ -173,9 +167,7 @@ class TestStageHelpers:
         assert payload["percent"] == 100
 
     @pytest.mark.asyncio
-    async def test_failed(
-        self, reporter: ProgressReporter, mock_conn: AsyncMock
-    ) -> None:
+    async def test_failed(self, reporter: ProgressReporter, mock_conn: AsyncMock) -> None:
         """Test failed helper."""
         await reporter.failed("Transcription error")
 

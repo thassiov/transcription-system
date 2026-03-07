@@ -21,7 +21,6 @@ Environment variables:
 
 from __future__ import annotations
 
-import gc
 import json
 import logging
 import os
@@ -31,11 +30,14 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import TYPE_CHECKING
 
 import requests
 from flask import Flask, Response, jsonify, request
 from flask_cors import CORS
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 # ---------------------------------------------------------------------------
 # Logging — structured JSON for Loki
@@ -80,8 +82,17 @@ VAD_MAX_SPEECH_DURATION_S = 30.0  # Max segment length (Speaches default)
 VAD_MIN_SILENCE_DURATION_MS = 160  # Min silence to split (Speaches default)
 
 ALLOWED_EXTENSIONS = {
-    ".mp3", ".wav", ".flac", ".m4a", ".ogg", ".opus",
-    ".mp4", ".mkv", ".webm", ".avi", ".mov",
+    ".mp3",
+    ".wav",
+    ".flac",
+    ".m4a",
+    ".ogg",
+    ".opus",
+    ".mp4",
+    ".mkv",
+    ".webm",
+    ".avi",
+    ".mov",
 }
 
 # ---------------------------------------------------------------------------
@@ -104,8 +115,8 @@ _transcribe_semaphore = threading.Semaphore(1)
 
 _status_lock = threading.Lock()
 _status: dict = {
-    "state": "idle",         # idle | receiving | processing | error
-    "stage": None,           # transcribing | diarizing | merging
+    "state": "idle",  # idle | receiving | processing | error
+    "stage": None,  # transcribing | diarizing | merging
     "file": None,
     "file_size_bytes": None,
     "started_at": None,
@@ -113,7 +124,7 @@ _status: dict = {
     "last_completed": None,
     "transcription_progress": None,  # percent, segments_done, segments_total, segments_remaining
     "diarization_progress": None,
-    "job_id": None,          # Current job ID (for cancellation)
+    "job_id": None,  # Current job ID (for cancellation)
 }
 
 # ---------------------------------------------------------------------------
@@ -126,7 +137,6 @@ _cancel_requested: set[str] = set()  # Set of job IDs that should be cancelled
 
 class CancellationRequested(Exception):
     """Raised when a job is cancelled."""
-    pass
 
 
 def request_cancellation(job_id: str) -> bool:
@@ -153,6 +163,7 @@ def clear_cancellation(job_id: str) -> None:
     """Clear any pending cancellation request for a job."""
     with _cancel_lock:
         _cancel_requested.discard(job_id)
+
 
 # ---------------------------------------------------------------------------
 # Metrics
@@ -206,9 +217,6 @@ def check_speaches() -> dict:
         return {"status": "error", "error": str(exc)}
 
 
-
-
-
 # ---------------------------------------------------------------------------
 # Transcription via Speaches (OpenAI-compatible API)
 # ---------------------------------------------------------------------------
@@ -216,12 +224,12 @@ def check_speaches() -> dict:
 
 def transcribe_with_speaches(
     audio_path: str,
-    language: Optional[str] = None,
-    progress_callback: Optional[Callable[[dict], None]] = None,
+    language: str | None = None,
+    progress_callback: Callable[[dict], None] | None = None,
 ) -> dict:
     """
     Transcribe audio using Speaches (OpenAI-compatible API).
-    
+
     Returns:
         {
             "text": str,
@@ -231,7 +239,7 @@ def transcribe_with_speaches(
         }
     """
     logger.info("Calling Speaches for transcription: %s", audio_path)
-    
+
     # Detect MIME type based on file extension
     ext = Path(audio_path).suffix.lower()
     mime_types = {
@@ -243,7 +251,7 @@ def transcribe_with_speaches(
         ".webm": "audio/webm",
     }
     mime_type = mime_types.get(ext, "audio/wav")
-    
+
     with open(audio_path, "rb") as f:
         files = {"file": (Path(audio_path).name, f, mime_type)}
         data = {
@@ -253,7 +261,7 @@ def transcribe_with_speaches(
         }
         if language:
             data["language"] = language
-        
+
         # Note: Speaches streaming would use a different endpoint
         # For now, use synchronous call
         resp = requests.post(
@@ -262,10 +270,10 @@ def transcribe_with_speaches(
             data=data,
             timeout=3600,  # 1 hour timeout for long files
         )
-    
+
     resp.raise_for_status()
     result = resp.json()
-    
+
     # Extract words with timestamps
     words = []
     if "words" in result:
@@ -274,12 +282,14 @@ def transcribe_with_speaches(
         # Extract words from segments
         for seg in result.get("segments", []):
             for w in seg.get("words", []):
-                words.append({
-                    "word": w.get("word", ""),
-                    "start": w.get("start", 0),
-                    "end": w.get("end", 0),
-                })
-    
+                words.append(
+                    {
+                        "word": w.get("word", ""),
+                        "start": w.get("start", 0),
+                        "end": w.get("end", 0),
+                    }
+                )
+
     return {
         "text": result.get("text", ""),
         "words": words,
@@ -291,29 +301,29 @@ def transcribe_with_speaches(
 
 def transcribe_with_speaches_streaming(
     audio_path: str,
-    language: Optional[str] = None,
-    progress_callback: Optional[Callable[[dict], None]] = None,
+    language: str | None = None,
+    progress_callback: Callable[[dict], None] | None = None,
 ) -> dict:
     """
     Transcribe audio using Speaches streaming with progress events.
-    
+
     Uses patched Speaches that emits transcript.progress events during
     streaming. Each progress event contains segment_index, total_segments,
     and segment_end for accurate progress tracking.
-    
+
     Args:
         audio_path: Path to audio file
         language: Optional language code
         progress_callback: Called with progress updates
-    
+
     Returns same format as transcribe_with_speaches.
     """
     logger.info("Calling Speaches streaming: %s", audio_path)
-    
+
     # Track progress using VAD segments
     segments_received = 0
     all_text = []
-    
+
     # Detect MIME type
     ext = Path(audio_path).suffix.lower()
     mime_types = {
@@ -325,7 +335,7 @@ def transcribe_with_speaches_streaming(
         ".webm": "audio/webm",
     }
     mime_type = mime_types.get(ext, "audio/wav")
-    
+
     # Use streaming transcription with matching VAD params
     with open(audio_path, "rb") as f:
         files = {"file": (Path(audio_path).name, f, mime_type)}
@@ -340,7 +350,7 @@ def transcribe_with_speaches_streaming(
         }
         if language:
             data["language"] = language
-        
+
         resp = requests.post(
             f"{SPEACHES_URL}/v1/audio/transcriptions",
             files=files,
@@ -348,9 +358,9 @@ def transcribe_with_speaches_streaming(
             stream=True,
             timeout=3600,
         )
-    
+
     resp.raise_for_status()
-    
+
     # Process streamed segments
     for line in resp.iter_lines():
         if line:
@@ -359,17 +369,17 @@ def transcribe_with_speaches_streaming(
                 try:
                     event_data = json.loads(line_str[6:])
                     event_type = event_data.get("type", "")
-                    
+
                     # Handle progress events from patched Speaches
                     if event_type == "transcript.progress":
                         segment_idx = event_data.get("segment_index", 0)
                         total_segments = event_data.get("total_segments", 0)
                         segment_end = event_data.get("segment_end", 0)
-                        
+
                         if total_segments > 0:
                             segments_remaining = total_segments - segment_idx
                             percent = min(100, int((segment_idx / total_segments) * 100))
-                            
+
                             progress = {
                                 "stage": "transcribing",
                                 "percent": percent,
@@ -378,32 +388,35 @@ def transcribe_with_speaches_streaming(
                                 "segments_remaining": segments_remaining,
                                 "current_position_seconds": round(segment_end, 1),
                             }
-                            
+
                             logger.info(
                                 "Transcription progress: %d%% (%d/%d segments, %d remaining)",
-                                percent, segment_idx, total_segments, segments_remaining,
+                                percent,
+                                segment_idx,
+                                total_segments,
+                                segments_remaining,
                             )
-                            
+
                             if progress_callback:
                                 progress_callback(progress)
-                    
+
                     elif event_type == "transcript.text.delta":
                         delta = event_data.get("delta", "")
                         all_text.append(delta)
                         segments_received += 1
-                    
+
                     elif event_type == "transcript.text.done":
-                        logger.info("Transcription streaming complete: %d segments", segments_received)
-                        
+                        logger.info(
+                            "Transcription streaming complete: %d segments", segments_received
+                        )
+
                 except json.JSONDecodeError:
                     logger.warning("Failed to parse streaming response: %s", line_str)
-    
+
     # Streaming only gives text deltas - we need word timestamps for diarization.
     # Must call sync endpoint to get full structured result with timestamps.
     logger.info("Fetching full transcription result with timestamps...")
-    result = transcribe_with_speaches(audio_path, language)
-    
-    return result
+    return transcribe_with_speaches(audio_path, language)
 
 
 # ---------------------------------------------------------------------------
@@ -413,28 +426,30 @@ def transcribe_with_speaches_streaming(
 
 def diarize_with_speaches(
     audio_path: str,
-    progress_callback: Optional[Callable[[dict], None]] = None,
+    progress_callback: Callable[[dict], None] | None = None,
 ) -> list[dict]:
     """
     Run speaker diarization using Speaches' built-in ONNX diarization.
-    
+
     Uses onnx-diarization under the hood (wespeaker embeddings + segmentation).
     Note: Speaches diarization doesn't support streaming progress (yet).
-    
+
     Returns:
         [{"start": float, "end": float, "speaker": str}, ...]
     """
     logger.info("Calling Speaches for diarization: %s", audio_path)
-    
+
     # Speaches diarization is synchronous (no streaming progress)
     # Send initial progress to indicate diarization started
     if progress_callback:
-        progress_callback({
-            "stage": "diarizing",
-            "percent": 0,
-            "message": "Starting diarization...",
-        })
-    
+        progress_callback(
+            {
+                "stage": "diarizing",
+                "percent": 0,
+                "message": "Starting diarization...",
+            }
+        )
+
     # Detect MIME type
     ext = Path(audio_path).suffix.lower()
     mime_types = {
@@ -446,7 +461,7 @@ def diarize_with_speaches(
         ".webm": "audio/webm",
     }
     mime_type = mime_types.get(ext, "audio/wav")
-    
+
     with open(audio_path, "rb") as f:
         resp = requests.post(
             f"{SPEACHES_URL}/v1/audio/diarization",
@@ -454,21 +469,23 @@ def diarize_with_speaches(
             data={"response_format": "json"},
             timeout=3600,
         )
-    
+
     resp.raise_for_status()
     result = resp.json()
-    
+
     # Speaches returns: {"duration": float, "segments": [...]}
     segments = result.get("segments", [])
-    
+
     # Send completion progress
     if progress_callback:
-        progress_callback({
-            "stage": "diarizing",
-            "percent": 100,
-            "message": f"Diarization complete: {len(segments)} segments",
-        })
-    
+        progress_callback(
+            {
+                "stage": "diarizing",
+                "percent": 100,
+                "message": f"Diarization complete: {len(segments)} segments",
+            }
+        )
+
     return segments
 
 
@@ -483,40 +500,40 @@ def merge_transcript_with_speakers(
 ) -> dict:
     """
     Merge transcription words with speaker diarization.
-    
+
     For each word, find which speaker segment contains it and assign the speaker.
     Then group consecutive words by speaker into segments.
     """
     words = transcript.get("words", [])
-    
+
     if not words or not speaker_segments:
         # No words or no speakers - return transcript as-is
         return transcript
-    
+
     # Assign speaker to each word
     for word in words:
         word_mid = (word.get("start", 0) + word.get("end", 0)) / 2
-        
+
         speaker = "UNKNOWN"
         for seg in speaker_segments:
             if seg["start"] <= word_mid <= seg["end"]:
                 speaker = seg["speaker"]
                 break
-        
+
         word["speaker"] = speaker
-    
+
     # Group words into segments by speaker
     segments = []
     current_segment = None
-    
+
     for word in words:
         speaker = word.get("speaker", "UNKNOWN")
-        
+
         if current_segment is None or current_segment["speaker"] != speaker:
             # Start new segment
             if current_segment:
                 segments.append(current_segment)
-            
+
             current_segment = {
                 "start": word.get("start", 0),
                 "end": word.get("end", 0),
@@ -529,24 +546,24 @@ def merge_transcript_with_speakers(
             current_segment["end"] = word.get("end", 0)
             current_segment["text"] += " " + word.get("word", "")
             current_segment["words"].append(word)
-    
+
     if current_segment:
         segments.append(current_segment)
-    
+
     # Clean up text
     for seg in segments:
         seg["text"] = seg["text"].strip()
-    
+
     # Build full text with speaker labels
     full_text_parts = []
     for seg in segments:
         speaker = seg.get("speaker", "")
         text = seg["text"]
         full_text_parts.append(f"[{speaker}] {text}" if speaker else text)
-    
+
     # Extract unique speakers
     speakers = list(dict.fromkeys(seg["speaker"] for seg in segments))
-    
+
     return {
         "text": "\n".join(full_text_parts),
         "segments": segments,
@@ -565,83 +582,83 @@ def merge_transcript_with_speakers(
 def process_audio(
     audio_path: str,
     diarize: bool = True,
-    language: Optional[str] = None,
-    status_callback: Optional[Callable[[str, Optional[dict]], None]] = None,
-    job_id: Optional[str] = None,
+    language: str | None = None,
+    status_callback: Callable[[str, dict | None], None] | None = None,
+    job_id: str | None = None,
 ) -> dict:
     """
     Process audio file through the transcription pipeline.
-    
+
     1. Transcribe with Speaches
     2. Diarize with Pyannote (if enabled)
     3. Merge results
-    
+
     Args:
         job_id: If provided, enables cancellation checking between stages.
-    
+
     Raises:
         CancellationRequested: If the job was cancelled.
     """
     start_time = time.time()
-    
-    def set_stage(stage: str, progress: Optional[dict] = None) -> None:
+
+    def set_stage(stage: str, progress: dict | None = None) -> None:
         logger.info("Stage: %s", stage)
         if status_callback:
             status_callback(stage, progress)
-    
+
     def check_cancel() -> None:
         if job_id:
             check_cancellation(job_id)
-    
+
     # Check before starting
     check_cancel()
-    
+
     # Step 1: Transcription (streaming with progress events)
     # Progress tracking is handled by patched Speaches emitting transcript.progress events
     set_stage("transcribing")
-    
+
     def on_transcription_progress(progress: dict) -> None:
         set_stage("transcribing", progress)
-    
+
     transcript = transcribe_with_speaches_streaming(
         audio_path,
         language=language,
         progress_callback=on_transcription_progress,
     )
-    
+
     logger.info(
         "Transcription complete: %d words, %.1fs duration",
         len(transcript.get("words", [])),
         transcript.get("duration", 0),
     )
-    
+
     # Check for cancellation between stages
     check_cancel()
-    
+
     # Step 2: Diarization (if enabled)
     speaker_segments = []
     if diarize:
         set_stage("diarizing")
-        
+
         def on_diarization_progress(progress: dict) -> None:
             set_stage("diarizing", progress)
-        
+
         speaker_segments = diarize_with_speaches(
             audio_path,
             progress_callback=on_diarization_progress,
         )
-        
+
         logger.info(
             "Diarization complete: %d segments",
             len(speaker_segments),
         )
-    
+
     # Check for cancellation before merging
     check_cancel()
-    
+
     # Step 3: Merge results
     set_stage("merging")
-    
+
     if diarize and speaker_segments:
         result = merge_transcript_with_speakers(transcript, speaker_segments)
     else:
@@ -653,9 +670,9 @@ def process_audio(
             "language": transcript.get("language", "en"),
             "duration": transcript.get("duration", 0),
         }
-    
+
     processing_time = time.time() - start_time
-    
+
     result["success"] = True
     result["processing_time"] = round(processing_time, 2)
     result["realtime_factor"] = round(
@@ -663,7 +680,7 @@ def process_audio(
         2,
     )
     result["diarized"] = diarize and len(result.get("speakers", [])) > 0
-    
+
     return result
 
 
@@ -682,7 +699,7 @@ def health_check() -> Response:
     with _status_lock:
         state = _status["state"]
         stage = _status["stage"]
-    
+
     body = {
         "status": "ok",
         "state": state,
@@ -690,14 +707,14 @@ def health_check() -> Response:
             "speaches": check_speaches(),
         },
     }
-    
+
     if state == "processing" and stage:
         body["stage"] = stage
-    
+
     # Overall status is error if any service is down
     if any(s.get("status") != "ok" for s in body["services"].values()):
         body["status"] = "degraded"
-    
+
     return jsonify(body)
 
 
@@ -712,31 +729,34 @@ def status() -> Response:
 def cancel_job(job_id: str) -> Response:
     """
     Cancel a running transcription job.
-    
+
     The job will be cancelled at the next stage boundary (between transcription,
     diarization, and merging). In-progress model inference cannot be interrupted.
-    
+
     Returns:
         200: Cancellation requested (job was in progress)
         404: Job not found or not in progress
     """
     if request_cancellation(job_id):
-        return jsonify({
-            "success": True,
-            "message": f"Cancellation requested for job {job_id}",
-        })
-    else:
-        return jsonify({
+        return jsonify(
+            {
+                "success": True,
+                "message": f"Cancellation requested for job {job_id}",
+            }
+        )
+    return jsonify(
+        {
             "success": False,
             "error": f"Job {job_id} is not currently processing",
-        }), 404
+        }
+    ), 404
 
 
 @app.route("/transcribe", methods=["POST"])
 def transcribe() -> Response:
     """
     Transcribe an audio file.
-    
+
     Form fields:
         file        : multipart file (required)
         diarize     : "true" | "false" (default "true")
@@ -750,10 +770,10 @@ def transcribe() -> Response:
     if not file.filename:
         return jsonify({"error": "No file selected"}), 400
     if not _allowed(file.filename):
-        return jsonify({
-            "error": f"File type not allowed. Supported: {', '.join(sorted(ALLOWED_EXTENSIONS))}"
-        }), 400
-    
+        return jsonify(
+            {"error": f"File type not allowed. Supported: {', '.join(sorted(ALLOWED_EXTENSIONS))}"}
+        ), 400
+
     # Concurrency guard
     acquired = _transcribe_semaphore.acquire(blocking=False)
     if not acquired:
@@ -761,56 +781,64 @@ def transcribe() -> Response:
             current_state = _status["state"]
             current_file = _status["file"]
             current_job = _status["job_id"]
-        return jsonify({
-            "error": "Server busy - one transcription at a time",
-            "state": current_state,
-            "current_file": current_file,
-            "current_job_id": current_job,
-        }), 503
-    
+        return jsonify(
+            {
+                "error": "Server busy - one transcription at a time",
+                "state": current_state,
+                "current_file": current_file,
+                "current_job_id": current_job,
+            }
+        ), 503
+
     # Parse options
     diarize = request.form.get("diarize", "true").lower() == "true"
     language = request.form.get("language") or None
     job_id = request.form.get("job_id") or None
     if language == "auto":
         language = None
-    
+
     filename = file.filename
     content_length = request.content_length or 0
-    
+
     logger.info(
         "Transcription request: file=%s diarize=%s language=%s size=%d job_id=%s",
-        filename, diarize, language, content_length, job_id,
+        filename,
+        diarize,
+        language,
+        content_length,
+        job_id,
     )
-    
+
     temp_dir = tempfile.mkdtemp()
-    
+
     try:
         # Update status: receiving
         with _status_lock:
-            _status.update({
-                "state": "receiving",
-                "file": filename,
-                "started_at": datetime.now().isoformat(),
-                "error": None,
-                "stage": None,
-                "job_id": job_id,
-            })
-        
+            _status.update(
+                {
+                    "state": "receiving",
+                    "file": filename,
+                    "started_at": datetime.now().isoformat(),
+                    "error": None,
+                    "stage": None,
+                    "job_id": job_id,
+                }
+            )
+
         temp_path = Path(temp_dir) / filename
         file.save(temp_path)
         file_size = temp_path.stat().st_size
         logger.info("Saved to temp: %s (%.1f MB)", temp_path, file_size / 1_048_576)
-        
+
         # Update status: processing
         with _status_lock:
             _status["state"] = "processing"
             _status["file_size_bytes"] = file_size
-        
+
         with _metrics_lock:
             _metrics["currently_processing"] = 1
-        
-        def on_stage(stage: str, progress: Optional[dict] = None) -> None:
+
+        def on_stage(stage: str, progress: dict | None = None) -> None:
             with _status_lock:
                 _status["stage"] = stage
                 if progress:
@@ -818,7 +846,7 @@ def transcribe() -> Response:
                         _status["transcription_progress"] = progress
                     elif stage == "diarizing":
                         _status["diarization_progress"] = progress
-        
+
         # Process
         result = process_audio(
             str(temp_path),
@@ -827,14 +855,14 @@ def transcribe() -> Response:
             status_callback=on_stage,
             job_id=job_id,
         )
-        
+
         logger.info(
             "Transcription complete: segments=%d duration=%.1fs rtf=%.2f",
             len(result.get("segments", [])),
             result.get("duration", 0),
             result.get("realtime_factor", 0),
         )
-        
+
         # Update metrics
         with _metrics_lock:
             _metrics["currently_processing"] = 0
@@ -843,82 +871,90 @@ def transcribe() -> Response:
             _metrics["processing_seconds_total"] += result.get("processing_time", 0)
             snapshot = dict(_metrics)
         _save_metrics(snapshot)
-        
+
         with _status_lock:
-            _status.update({
-                "state": "idle",
-                "stage": None,
-                "file": None,
-                "file_size_bytes": None,
-                "transcription_progress": None,
-                "diarization_progress": None,
-                "job_id": None,
-                "last_completed": {
-                    "file": filename,
-                    "job_id": job_id,
-                    "finished_at": datetime.now().isoformat(),
-                    "audio_duration_seconds": result.get("duration", 0),
-                    "processing_time_seconds": result.get("processing_time", 0),
-                },
-            })
-        
+            _status.update(
+                {
+                    "state": "idle",
+                    "stage": None,
+                    "file": None,
+                    "file_size_bytes": None,
+                    "transcription_progress": None,
+                    "diarization_progress": None,
+                    "job_id": None,
+                    "last_completed": {
+                        "file": filename,
+                        "job_id": job_id,
+                        "finished_at": datetime.now().isoformat(),
+                        "audio_duration_seconds": result.get("duration", 0),
+                        "processing_time_seconds": result.get("processing_time", 0),
+                    },
+                }
+            )
+
         return jsonify(result)
-    
-    except CancellationRequested as exc:
+
+    except CancellationRequested:
         logger.info("Job cancelled: %s", job_id)
-        
+
         with _metrics_lock:
             _metrics["currently_processing"] = 0
             # Don't count cancellation as failure
             snapshot = dict(_metrics)
         _save_metrics(snapshot)
-        
+
         with _status_lock:
-            _status.update({
-                "state": "idle",
-                "stage": None,
-                "error": None,
-                "transcription_progress": None,
-                "diarization_progress": None,
-                "job_id": None,
-            })
-        
+            _status.update(
+                {
+                    "state": "idle",
+                    "stage": None,
+                    "error": None,
+                    "transcription_progress": None,
+                    "diarization_progress": None,
+                    "job_id": None,
+                }
+            )
+
         # Clear any lingering cancellation request
         if job_id:
             clear_cancellation(job_id)
-        
-        return jsonify({
-            "success": False,
-            "cancelled": True,
-            "error": "Job was cancelled",
-            "job_id": job_id,
-        }), 499  # Client Closed Request (informal but widely used)
-    
+
+        return jsonify(
+            {
+                "success": False,
+                "cancelled": True,
+                "error": "Job was cancelled",
+                "job_id": job_id,
+            }
+        ), 499  # Client Closed Request (informal but widely used)
+
     except Exception as exc:
         logger.error("Transcription failed for '%s': %s", filename, exc, exc_info=True)
-        
+
         with _metrics_lock:
             _metrics["currently_processing"] = 0
             _metrics["transcriptions_failed"] += 1
             snapshot = dict(_metrics)
         _save_metrics(snapshot)
-        
+
         with _status_lock:
-            _status.update({
-                "state": "error",
-                "stage": None,
-                "error": str(exc),
-                "transcription_progress": None,
-                "diarization_progress": None,
-                "job_id": None,
-            })
-        
+            _status.update(
+                {
+                    "state": "error",
+                    "stage": None,
+                    "error": str(exc),
+                    "transcription_progress": None,
+                    "diarization_progress": None,
+                    "job_id": None,
+                }
+            )
+
         # Clear any lingering cancellation request
         if job_id:
             clear_cancellation(job_id)
-        
+
         return jsonify({"error": str(exc), "success": False}), 500
-    
+
     finally:
         _transcribe_semaphore.release()
         shutil.rmtree(temp_dir, ignore_errors=True)
@@ -930,15 +966,15 @@ def prometheus_metrics() -> Response:
     with _status_lock:
         state = _status.get("state", "idle")
         stage = _status.get("stage")
-    
+
     stage_map = {"transcribing": 1, "diarizing": 2, "merging": 3}
     stage_num = stage_map.get(stage or "", 0) if state == "processing" else 0
-    
+
     uptime = time.time() - _server_start_time
-    
+
     with _metrics_lock:
         m = dict(_metrics)
-    
+
     lines = [
         "# HELP worker_uptime_seconds Server uptime",
         "# TYPE worker_uptime_seconds gauge",
@@ -965,7 +1001,7 @@ def prometheus_metrics() -> Response:
         f"worker_current_stage {stage_num}",
         "",
     ]
-    
+
     return Response("\n".join(lines) + "\n", mimetype="text/plain")
 
 
@@ -977,10 +1013,10 @@ if __name__ == "__main__":
     logger.info("Starting Transcription Worker Coordinator")
     logger.info("Speaches URL: %s", SPEACHES_URL)
     logger.info("Port: %d", PORT)
-    
+
     # Check services on startup
     logger.info("Checking downstream services...")
     speaches_status = check_speaches()
     logger.info("Speaches: %s", speaches_status.get("status"))
-    
+
     app.run(host="0.0.0.0", port=PORT, threaded=True)

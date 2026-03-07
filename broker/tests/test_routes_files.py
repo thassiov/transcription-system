@@ -1,7 +1,6 @@
 """Tests for file serving endpoints."""
 
-from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
@@ -44,7 +43,7 @@ class TestGetSource:
 
     def test_get_source_success(self, client_with_source):
         """Test downloading source audio."""
-        client, file_id, source_path = client_with_source
+        client, file_id, _source_path = client_with_source
 
         response = client.get(f"/files/{file_id}/source")
 
@@ -82,7 +81,7 @@ class TestUploadResult:
 
     def test_upload_result_success(self, client_for_upload):
         """Test uploading transcription result."""
-        client, mock_storage, mock_job = client_for_upload
+        client, _mock_storage, _mock_job = client_for_upload
         file_id = uuid4()
 
         result_json = '{"text": "Hello world", "segments": [], "speakers": []}'
@@ -99,7 +98,7 @@ class TestUploadResult:
 
     def test_upload_result_with_srt(self, client_for_upload):
         """Test uploading result with SRT file."""
-        client, mock_storage, mock_job = client_for_upload
+        client, _mock_storage, _mock_job = client_for_upload
         file_id = uuid4()
 
         result_json = '{"text": "Hello world", "segments": []}'

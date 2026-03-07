@@ -1,6 +1,6 @@
 """Tests for Pydantic models."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
@@ -9,7 +9,6 @@ from pydantic import ValidationError
 from broker.models import (
     FileSource,
     JobBatchRequest,
-    JobDetail,
     JobProgress,
     JobStage,
     JobStatus,
@@ -18,6 +17,8 @@ from broker.models import (
     UploadOptions,
     UploadResponse,
 )
+
+# Note: JobDetail is not tested here as it requires more complex setup
 
 
 class TestUploadOptions:
@@ -67,15 +68,18 @@ class TestUploadResponse:
 
     def test_creation(self) -> None:
         """Test creating an upload response."""
-        job_id = uuid4()
+        job_id = 42
+        file_id = uuid4()
         response = UploadResponse(
             job_id=job_id,
+            file_id=file_id,
             original_name="test.mp4",
             duration_seconds=120.5,
             file_size_bytes=1024000,
         )
 
         assert response.job_id == job_id
+        assert response.file_id == file_id
         assert response.status == JobStatus.QUEUED
         assert response.original_name == "test.mp4"
         assert response.duration_seconds == 120.5
@@ -88,8 +92,8 @@ class TestJobSummary:
 
     def test_creation(self) -> None:
         """Test creating a job summary."""
-        job_id = uuid4()
-        now = datetime.now(timezone.utc)
+        job_id = 123
+        now = datetime.now(UTC)
 
         summary = JobSummary(
             job_id=job_id,
@@ -110,8 +114,8 @@ class TestJobProgress:
 
     def test_creation(self) -> None:
         """Test creating job progress."""
-        job_id = uuid4()
-        now = datetime.now(timezone.utc)
+        job_id = 456
+        now = datetime.now(UTC)
 
         progress = JobProgress(
             job_id=job_id,
@@ -127,8 +131,8 @@ class TestJobProgress:
 
     def test_percent_validation(self) -> None:
         """Test percent range validation."""
-        job_id = uuid4()
-        now = datetime.now(timezone.utc)
+        job_id = 789
+        now = datetime.now(UTC)
 
         # Valid range
         JobProgress(job_id=job_id, stage=JobStage.QUEUED, percent=0, updated_at=now)
@@ -147,7 +151,7 @@ class TestJobBatchRequest:
 
     def test_creation(self) -> None:
         """Test creating a batch request."""
-        job_ids = [uuid4() for _ in range(5)]
+        job_ids = list(range(1, 6))
         request = JobBatchRequest(job_ids=job_ids)
 
         assert len(request.job_ids) == 5
@@ -159,7 +163,7 @@ class TestJobBatchRequest:
 
     def test_validation_max_length(self) -> None:
         """Test maximum length validation."""
-        job_ids = [uuid4() for _ in range(101)]
+        job_ids = list(range(101))
 
         with pytest.raises(ValidationError):
             JobBatchRequest(job_ids=job_ids)

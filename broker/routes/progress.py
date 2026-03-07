@@ -2,7 +2,8 @@
 
 import asyncio
 import json
-from typing import Annotated, AsyncGenerator
+from collections.abc import AsyncGenerator
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sse_starlette.sse import EventSourceResponse
@@ -51,16 +52,17 @@ async def progress_event_generator(
                 break
 
             # Send update if progress changed
-            current_key = f"{progress.stage}:{progress.percent}"
             if progress.percent != last_percent or progress.stage.value != last_stage:
                 yield {
                     "event": "progress",
-                    "data": json.dumps({
-                        "job_id": str(job_id),
-                        "stage": progress.stage.value,
-                        "percent": progress.percent,
-                        "message": progress.message,
-                    }),
+                    "data": json.dumps(
+                        {
+                            "job_id": str(job_id),
+                            "stage": progress.stage.value,
+                            "percent": progress.percent,
+                            "message": progress.message,
+                        }
+                    ),
                 }
                 last_percent = progress.percent
                 last_stage = progress.stage.value

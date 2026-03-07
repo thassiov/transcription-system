@@ -61,7 +61,12 @@ def is_in_output_dir(path: Path, data_dir: Path) -> bool:
     # Also check if the file's grandparent is the data_dir and the parent
     # looks like an output directory (has transcript files)
     if parent.parent == data_dir:
-        transcript_indicators = ["transcript.json", "transcript.srt", "transcript.txt", "metadata.json"]
+        transcript_indicators = [
+            "transcript.json",
+            "transcript.srt",
+            "transcript.txt",
+            "metadata.json",
+        ]
         for indicator in transcript_indicators:
             if (parent / indicator).exists():
                 return True
@@ -176,7 +181,9 @@ def sync_with_registry(
             # Interrupted during local processing - retry
             registry.update_status(path, FileStatus.PENDING)
             to_process.append(path)
-            logger.info("retrying_interrupted_file", file=path.name, previous_status=record.status.value)
+            logger.info(
+                "retrying_interrupted_file", file=path.name, previous_status=record.status.value
+            )
 
         # COMPLETED files are skipped
 

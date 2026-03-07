@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import asyncpg
 
 from broker.config import get_settings
 from broker.logging import get_logger
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 logger = get_logger(__name__)
 
@@ -30,7 +33,9 @@ async def init_pool() -> asyncpg.Pool:  # type: ignore[type-arg]
     settings = get_settings()
     dsn = str(settings.database_url)
 
-    logger.info("Connecting to database", dsn=dsn.split("@")[-1])  # Log without password
+    logger.info(
+        "Connecting to database", dsn=dsn.rsplit("@", maxsplit=1)[-1]
+    )  # Log without password
 
     _pool = await asyncpg.create_pool(
         dsn,
@@ -50,7 +55,7 @@ async def _init_connection(conn: asyncpg.Connection) -> None:  # type: ignore[ty
     # asyncpg handles UUID natively, but we can add custom codecs here if needed
     await conn.set_type_codec(
         "uuid",
-        encoder=lambda x: str(x),
+        encoder=str,
         decoder=lambda x: UUID(x) if x else None,
         schema="pg_catalog",
     )
@@ -103,9 +108,8 @@ async def get_transaction() -> AsyncIterator[asyncpg.Connection]:  # type: ignor
             await conn.execute("INSERT INTO job_metadata ...")
             # Auto-commits on success, rolls back on exception
     """
-    async with get_connection() as conn:
-        async with conn.transaction():
-            yield conn
+    async with get_connection() as conn, conn.transaction():
+        yield conn
 
 
 async def check_connection() -> bool:

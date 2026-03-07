@@ -1,6 +1,6 @@
 """Tests for job management endpoints."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
@@ -28,10 +28,10 @@ class TestListJobs:
         app = create_test_app()
 
         # Create sample jobs
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         jobs = [
             JobSummary(
-                job_id=uuid4(),
+                job_id=1,
                 status=JobStatus.SUCCESSFUL,
                 original_name="meeting1.mp4",
                 duration_seconds=3600.0,
@@ -40,7 +40,7 @@ class TestListJobs:
                 processing_time_seconds=120.0,
             ),
             JobSummary(
-                job_id=uuid4(),
+                job_id=2,
                 status=JobStatus.QUEUED,
                 original_name="meeting2.mp4",
                 duration_seconds=1800.0,
@@ -60,7 +60,7 @@ class TestListJobs:
 
     def test_list_jobs_default(self, client_with_jobs):
         """Test listing jobs with default parameters."""
-        client, mock_service = client_with_jobs
+        client, _mock_service = client_with_jobs
 
         response = client.get("/jobs")
 
@@ -106,8 +106,9 @@ class TestGetJob:
         """Create test client with mocked job service."""
         app = create_test_app()
 
-        now = datetime.now(timezone.utc)
-        job_id = uuid4()
+        now = datetime.now(UTC)
+        job_id = 123
+        file_id = uuid4()
         job = JobDetail(
             job_id=job_id,
             status=JobStatus.SUCCESSFUL,
@@ -119,7 +120,7 @@ class TestGetJob:
             processing_time_seconds=120.0,
             options=UploadOptions(),
             result={"language_detected": "en", "word_count": 1000},
-            outputs={"json": f"/files/{job_id}/result?format=json"},
+            outputs={"json": f"/files/{file_id}/result?format=json"},
         )
         mock_job_service.get_job.return_value = job
 
@@ -140,14 +141,14 @@ class TestGetJob:
 
         assert response.status_code == 200
         data = response.json()
-        assert data["job_id"] == str(job_id)
+        assert data["job_id"] == job_id
         assert data["status"] == "successful"
         assert data["original_name"] == "meeting.mp4"
 
     def test_get_job_not_found(self, client_with_job):
         """Test getting a non-existent job."""
         client, mock_service, _ = client_with_job
-        missing_id = uuid4()
+        missing_id = 99999
         mock_service.get_job.side_effect = JobNotFoundError(f"Job not found: {missing_id}")
 
         response = client.get(f"/jobs/{missing_id}")
@@ -163,11 +164,11 @@ class TestBatchStatus:
         """Create test client with mocked job service."""
         app = create_test_app()
 
-        job_ids = [uuid4() for _ in range(3)]
+        job_ids = [101, 102, 103]
         batch_result = {
             str(job_ids[0]): JobBatchStatus(
                 status=JobStatus.SUCCESSFUL,
-                completed_at=datetime.now(timezone.utc),
+                completed_at=datetime.now(UTC),
             ),
             str(job_ids[1]): JobBatchStatus(
                 status=JobStatus.PICKED,
@@ -195,7 +196,7 @@ class TestBatchStatus:
 
         response = client.post(
             "/jobs/batch",
-            json={"job_ids": [str(jid) for jid in job_ids]},
+            json={"job_ids": job_ids},
         )
 
         assert response.status_code == 200
@@ -224,7 +225,7 @@ class TestCancelJob:
     def test_cancel_job_success(self, client_with_cancel):
         """Test cancelling a queued job."""
         client, _ = client_with_cancel
-        job_id = uuid4()
+        job_id = 789
 
         response = client.delete(f"/jobs/{job_id}")
 
@@ -238,7 +239,7 @@ class TestCancelJob:
         client, mock_service = client_with_cancel
         mock_service.cancel_job.side_effect = JobNotFoundError("Job not found")
 
-        response = client.delete(f"/jobs/{uuid4()}")
+        response = client.delete("/jobs/99998")
 
         assert response.status_code == 404
 
@@ -247,7 +248,7 @@ class TestCancelJob:
         client, mock_service = client_with_cancel
         mock_service.cancel_job.side_effect = ValueError("Cannot cancel completed job")
 
-        response = client.delete(f"/jobs/{uuid4()}")
+        response = client.delete("/jobs/99997")
 
         assert response.status_code == 409
 
@@ -260,13 +261,13 @@ class TestGetProgress:
         """Create test client with mocked job service."""
         app = create_test_app()
 
-        job_id = uuid4()
+        job_id = 456
         progress = JobProgress(
             job_id=job_id,
             stage=JobStage.TRANSCRIBING,
             percent=45,
             message="Processing segment 45/100",
-            updated_at=datetime.now(timezone.utc),
+            updated_at=datetime.now(UTC),
         )
         mock_job_service.get_progress.return_value = progress
 
@@ -296,6 +297,6 @@ class TestGetProgress:
         client, mock_service, _ = client_with_progress
         mock_service.get_progress.side_effect = JobNotFoundError("Job not found")
 
-        response = client.get(f"/jobs/{uuid4()}/progress")
+        response = client.get("/jobs/99999/progress")
 
         assert response.status_code == 404

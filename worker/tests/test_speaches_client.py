@@ -1,7 +1,5 @@
 """Tests for Speaches client."""
 
-import pytest
-
 from worker.speaches_client import merge_transcript_with_speakers
 
 

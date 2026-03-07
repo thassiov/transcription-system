@@ -35,9 +35,7 @@ async def upload_file(
     file: Annotated[UploadFile, File(description="Video or audio file to transcribe")],
     options: Annotated[
         str,
-        Form(
-            description="JSON string with options: language, diarize, output_formats, priority"
-        ),
+        Form(description="JSON string with options: language, diarize, output_formats, priority"),
     ] = "{}",
     file_processor: Annotated[FileProcessor, Depends(get_file_processor)] = None,  # type: ignore[assignment]
     job_service: Annotated[JobService, Depends(get_job_service)] = None,  # type: ignore[assignment]

@@ -1,19 +1,18 @@
 """Pydantic models for API request/response schemas."""
 
 from datetime import datetime
-from enum import Enum
+from enum import StrEnum
 from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
-
 
 # =============================================================================
 # Enums
 # =============================================================================
 
 
-class JobStatus(str, Enum):
+class JobStatus(StrEnum):
     """Job status values (matches PGQueuer status)."""
 
     QUEUED = "queued"
@@ -23,7 +22,7 @@ class JobStatus(str, Enum):
     CANCELED = "canceled"
 
 
-class JobStage(str, Enum):
+class JobStage(StrEnum):
     """Processing stage for progress reporting."""
 
     QUEUED = "queued"
@@ -35,7 +34,7 @@ class JobStage(str, Enum):
     FAILED = "failed"
 
 
-class FileSource(str, Enum):
+class FileSource(StrEnum):
     """How the file was submitted."""
 
     REST_API = "rest_api"
@@ -44,7 +43,7 @@ class FileSource(str, Enum):
     REMOTE_CLIENT = "remote_client"
 
 
-class OutputFormat(str, Enum):
+class OutputFormat(StrEnum):
     """Available output formats."""
 
     JSON = "json"

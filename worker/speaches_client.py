@@ -3,23 +3,25 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable
-from pathlib import Path
-from typing import Any, Callable, Union
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
 # Progress callback can be sync or async
 # For transcription: (segment_index, total_segments, segment_end_time)
-ProgressCallback = Callable[[int, int, float], Union[None, Awaitable[None]]]
+ProgressCallback = Callable[[int, int, float], None | Awaitable[None]]
 
 # For diarization: (phase_name, status, percent)
 # phase_name: "segmentation", "embedding", "clustering", "reconstruction"
 # status: "start" or "complete"
 # percent: 0-100
-DiarizationProgressCallback = Callable[[str, str, int], Union[None, Awaitable[None]]]
+DiarizationProgressCallback = Callable[[str, str, int], None | Awaitable[None]]
 
 from worker.log import get_logger
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 logger = get_logger(__name__)
 
@@ -119,13 +121,11 @@ class SpeachesClient:
                         "message": f"Downloading {model} ({percent}%)",
                         "download": download_status,
                     }
-                else:
-                    return {"status": "ready", "message": "Speaches is ready"}
-            elif download_response.status_code == 404:
+                return {"status": "ready", "message": "Speaches is ready"}
+            if download_response.status_code == 404:
                 # Endpoint not available (patch not applied), assume ready if health passed
                 return {"status": "ready", "message": "Speaches is healthy (no download status)"}
-            else:
-                return {"status": "ready", "message": "Speaches is healthy"}
+            return {"status": "ready", "message": "Speaches is healthy"}
 
         except httpx.ConnectError:
             return {"status": "unavailable", "message": "Speaches not reachable"}
@@ -179,11 +179,13 @@ class SpeachesClient:
                 # Extract words from segments
                 for seg in result.get("segments", []):
                     for w in seg.get("words", []):
-                        words.append({
-                            "word": w.get("word", ""),
-                            "start": w.get("start", 0),
-                            "end": w.get("end", 0),
-                        })
+                        words.append(
+                            {
+                                "word": w.get("word", ""),
+                                "start": w.get("start", 0),
+                                "end": w.get("end", 0),
+                            }
+                        )
 
             log.info(
                 "Transcription complete",
@@ -281,9 +283,7 @@ class SpeachesClient:
 
                             if progress_callback and total_segments > 0:
                                 # Support both sync and async callbacks
-                                result = progress_callback(
-                                    segment_idx, total_segments, segment_end
-                                )
+                                result = progress_callback(segment_idx, total_segments, segment_end)
                                 if result is not None:
                                     await result
 

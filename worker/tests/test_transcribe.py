@@ -1,7 +1,7 @@
 """Tests for transcription processing logic."""
 
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -25,20 +25,24 @@ def mock_speaches() -> AsyncMock:
     """Create mock Speaches client."""
     speaches = AsyncMock()
     # transcribe_streaming is used by process_job
-    speaches.transcribe_streaming = AsyncMock(return_value={
-        "segments": [
-            {"start": 0.0, "end": 5.0, "text": "Hello world"},
-        ],
-        "words": [
-            {"word": "Hello", "start": 0.0, "end": 0.5},
-            {"word": "world", "start": 0.5, "end": 1.0},
-        ],
-        "language": "en",
-        "duration": 5.0,
-    })
-    speaches.diarize = AsyncMock(return_value=[
-        {"start": 0.0, "end": 5.0, "speaker": "SPEAKER_00"},
-    ])
+    speaches.transcribe_streaming = AsyncMock(
+        return_value={
+            "segments": [
+                {"start": 0.0, "end": 5.0, "text": "Hello world"},
+            ],
+            "words": [
+                {"word": "Hello", "start": 0.0, "end": 0.5},
+                {"word": "world", "start": 0.5, "end": 1.0},
+            ],
+            "language": "en",
+            "duration": 5.0,
+        }
+    )
+    speaches.diarize = AsyncMock(
+        return_value=[
+            {"start": 0.0, "end": 5.0, "speaker": "SPEAKER_00"},
+        ]
+    )
     speaches.close = AsyncMock()
     return speaches
 
@@ -124,7 +128,7 @@ class TestProcessJob:
             "output_formats": ["json"],
         }
 
-        result = await process_job(
+        await process_job(
             job_id="test-job-123",
             file_id="test-file-456",
             options=options,

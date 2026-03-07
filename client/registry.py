@@ -132,9 +132,15 @@ class Registry:
             broker_url=row["broker_url"],
             audio_path=row["audio_path"],
             audio_duration=row["audio_duration"],
-            discovered_at=datetime.fromisoformat(row["discovered_at"]) if row["discovered_at"] else datetime.now(UTC),
-            submitted_at=datetime.fromisoformat(row["submitted_at"]) if row["submitted_at"] else None,
-            completed_at=datetime.fromisoformat(row["completed_at"]) if row["completed_at"] else None,
+            discovered_at=datetime.fromisoformat(row["discovered_at"])
+            if row["discovered_at"]
+            else datetime.now(UTC),
+            submitted_at=datetime.fromisoformat(row["submitted_at"])
+            if row["submitted_at"]
+            else None,
+            completed_at=datetime.fromisoformat(row["completed_at"])
+            if row["completed_at"]
+            else None,
             result_downloaded=bool(row["result_downloaded"]),
             output_dir=row["output_dir"],
             error=row["error"],
@@ -233,9 +239,7 @@ class Registry:
                     (status.value,),
                 ).fetchall()
             else:
-                rows = conn.execute(
-                    "SELECT job_id FROM files WHERE job_id IS NOT NULL"
-                ).fetchall()
+                rows = conn.execute("SELECT job_id FROM files WHERE job_id IS NOT NULL").fetchall()
 
             return [row["job_id"] for row in rows]
 
@@ -278,7 +282,13 @@ class Registry:
                 SET job_id = ?, broker_url = ?, status = ?, submitted_at = ?
                 WHERE local_path = ?
                 """,
-                (job_id, broker_url, FileStatus.PROCESSING.value, datetime.now(UTC).isoformat(), str(local_path)),
+                (
+                    job_id,
+                    broker_url,
+                    FileStatus.PROCESSING.value,
+                    datetime.now(UTC).isoformat(),
+                    str(local_path),
+                ),
             )
 
     def update_audio(
@@ -318,7 +328,12 @@ class Registry:
                 SET status = ?, completed_at = ?, result_downloaded = 1, output_dir = ?
                 WHERE local_path = ?
                 """,
-                (FileStatus.COMPLETED.value, datetime.now(UTC).isoformat(), str(output_dir), str(local_path)),
+                (
+                    FileStatus.COMPLETED.value,
+                    datetime.now(UTC).isoformat(),
+                    str(output_dir),
+                    str(local_path),
+                ),
             )
 
     def mark_failed(self, local_path: Path, error: str) -> None:

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
-
-import asyncpg
+from typing import TYPE_CHECKING
 
 from worker.log import get_logger
+
+if TYPE_CHECKING:
+    import asyncpg
 
 logger = get_logger(__name__)
 
@@ -44,19 +46,19 @@ class ProgressReporter:
             return
         self._last_percent = percent
 
-        payload = json.dumps({
-            "job_id": self.job_id,
-            "stage": stage,
-            "percent": percent,
-            "message": message or "",
-        })
+        payload = json.dumps(
+            {
+                "job_id": self.job_id,
+                "stage": stage,
+                "percent": percent,
+                "message": message or "",
+            }
+        )
 
         # NOTIFY doesn't support parameterized queries, so we need to escape the payload
         # We use PostgreSQL's quote_literal equivalent
         escaped_payload = payload.replace("'", "''")
-        await self.conn.execute(
-            f"NOTIFY {PROGRESS_CHANNEL}, '{escaped_payload}'"
-        )
+        await self.conn.execute(f"NOTIFY {PROGRESS_CHANNEL}, '{escaped_payload}'")
 
         logger.info(
             "Progress update",

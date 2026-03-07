@@ -43,9 +43,7 @@ class TestStorageService:
         srt_path = storage_service.get_output_path(file_id, "srt")
         assert srt_path.name == "transcript.srt"
 
-    def test_ensure_file_dir_creates_directory(
-        self, storage_service: StorageService
-    ) -> None:
+    def test_ensure_file_dir_creates_directory(self, storage_service: StorageService) -> None:
         """Test that ensure_file_dir creates the directory."""
         file_id = uuid4()
         file_dir = storage_service.ensure_file_dir(file_id)
@@ -53,9 +51,7 @@ class TestStorageService:
         assert file_dir.exists()
         assert file_dir.is_dir()
 
-    def test_ensure_output_dir_creates_directory(
-        self, storage_service: StorageService
-    ) -> None:
+    def test_ensure_output_dir_creates_directory(self, storage_service: StorageService) -> None:
         """Test that ensure_output_dir creates the outputs directory."""
         file_id = uuid4()
         output_dir = storage_service.ensure_output_dir(file_id)
@@ -147,9 +143,7 @@ class TestStorageService:
 
         assert result is False
 
-    def test_file_exists(
-        self, storage_service: StorageService, temp_storage_dir: Path
-    ) -> None:
+    def test_file_exists(self, storage_service: StorageService, temp_storage_dir: Path) -> None:
         """Test file_exists method."""
         file_id = uuid4()
 

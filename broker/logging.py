@@ -5,12 +5,14 @@ Produces JSON logs suitable for Loki/Grafana ingestion.
 
 import logging
 import sys
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
-from structlog.types import Processor
 
 from broker.config import get_settings
+
+if TYPE_CHECKING:
+    from structlog.types import Processor
 
 
 def configure_logging() -> None:
@@ -44,9 +46,7 @@ def configure_logging() -> None:
 
     structlog.configure(
         processors=processors,
-        wrapper_class=structlog.make_filtering_bound_logger(
-            getattr(logging, settings.log_level)
-        ),
+        wrapper_class=structlog.make_filtering_bound_logger(getattr(logging, settings.log_level)),
         context_class=dict,
         logger_factory=structlog.PrintLoggerFactory(),
         cache_logger_on_first_use=True,

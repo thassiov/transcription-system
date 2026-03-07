@@ -1,14 +1,12 @@
 """Tests for output formatters."""
 
-import pytest
-
 from worker.formatters import (
+    _format_timestamp_srt,
+    _format_timestamp_txt,
+    _format_timestamp_vtt,
     generate_srt,
     generate_txt,
     generate_vtt,
-    _format_timestamp_srt,
-    _format_timestamp_vtt,
-    _format_timestamp_txt,
 )
 
 

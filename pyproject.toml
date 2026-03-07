@@ -44,6 +44,14 @@ dev = [
     "ruff>=0.2.0",
     "mypy>=1.8.0",
     
+    # Security scanning
+    "bandit>=1.7.0",
+    "pip-audit>=2.7.0",
+    
+    # Code quality
+    "vulture>=2.11",
+    "wily>=1.25.0",
+    
     # Type stubs
     "asyncpg-stubs>=0.29.0",
     "types-requests>=2.31.0",
@@ -130,23 +138,44 @@ select = [
 
 ignore = [
     "E501",     # line too long - handled by formatter
-    "ANN101",   # missing type annotation for self - deprecated
-    "ANN102",   # missing type annotation for cls - deprecated
     "ANN401",   # dynamically typed Any - sometimes needed
     "PLR0913",  # too many arguments - sometimes needed
     "PLR2004",  # magic value comparison - too noisy
+    "PLR0915",  # too many statements - some functions are naturally long
+    "PLR0911",  # too many return statements - sometimes needed
     "S104",     # binding to all interfaces - intentional for servers
     "B008",     # function call in default argument - common in FastAPI
     "ASYNC240", # pathlib in async - we use asyncio not trio, file ops are quick
+    "PLC0415",  # import outside top level - intentional for lazy loading/circular imports
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = [
+# Test files - relaxed rules
+"tests/**" = [
     "S101",     # assert usage
     "ARG",      # unused arguments (fixtures)
     "PLR2004",  # magic values
     "ANN",      # type annotations
 ]
+"**/tests/**" = [
+    "S101",     # assert usage
+    "ARG",      # unused arguments (fixtures)
+    "PLR2004",  # magic values
+    "ANN",      # type annotations
+]
+"test_*.py" = [
+    "S101",     # assert usage
+    "ARG",      # unused arguments (fixtures)
+    "PLR2004",  # magic values
+    "ANN",      # type annotations
+]
+"conftest.py" = [
+    "S101",     # assert usage
+    "ARG",      # unused arguments (fixtures)
+    "ANN",      # type annotations
+]
+# FastAPI routes use assert for dependency injection validation
+"broker/routes/*.py" = ["S101"]
 # Shared code - slightly relaxed
 "shared/*" = ["ANN", "ARG", "PLR"]
 
@@ -259,3 +288,32 @@ exclude_lines = [
 ]
 fail_under = 75
 show_missing = true
+
+# =============================================================================
+# BANDIT - Security Scanning
+# =============================================================================
+
+[tool.bandit]
+exclude_dirs = ["tests", "broker/tests", "worker/tests", "client/tests", ".venv"]
+skips = [
+    "B101",  # assert_used - we use asserts intentionally in some places
+]
+
+[tool.bandit.assert_used]
+skips = ["**/test_*.py", "**/tests/**"]
+
+# =============================================================================
+# VULTURE - Dead Code Detection
+# =============================================================================
+
+# Vulture config via command line args in Makefile
+# Whitelist file: .vulture_whitelist.py (if needed)
+
+# =============================================================================
+# WILY - Code Complexity Tracking
+# =============================================================================
+
+# Wily uses git history, no config needed
+# Run: wily build broker/ worker/ client/
+# View: wily report <file>
+# Graph: wily graph <file> <metric>

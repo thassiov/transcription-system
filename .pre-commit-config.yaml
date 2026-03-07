@@ -32,11 +32,28 @@ repos:
         # Only check new code
         files: ^(broker|worker|client)/
 
+  - repo: https://github.com/PyCQA/bandit
+    rev: 1.7.7
+    hooks:
+      - id: bandit
+        args: ["-c", "pyproject.toml", "-r"]
+        additional_dependencies: ["bandit[toml]"]
+        files: ^(broker|worker|client)/
+        exclude: ^.*/tests/
+
   - repo: local
     hooks:
       - id: pytest-check
         name: pytest-check
         entry: python -m pytest -x -q --tb=line
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
+      - id: pip-audit
+        name: pip-audit
+        entry: pip-audit
         language: system
         pass_filenames: false
         always_run: true

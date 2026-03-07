@@ -74,7 +74,9 @@ def init_worker_info(version: str, worker_id: str) -> None:
         version: Worker version
         worker_id: Unique worker identifier
     """
-    WORKER_INFO.info({
-        "version": version,
-        "worker_id": worker_id,
-    })
+    WORKER_INFO.info(
+        {
+            "version": version,
+            "worker_id": worker_id,
+        }
+    )
