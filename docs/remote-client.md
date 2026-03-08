@@ -1,177 +1,188 @@
 # Remote Client
 
-A containerized tool that runs on your local machine to batch-process videos for transcription.
+A containerized tool that runs on your local machine to batch-process video and audio files for transcription.
 
 ## Overview
 
 ```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                         Your Machine (notebook/desktop)                      │
-│                                                                              │
-│  ~/Desktop/                                                                  │
-│  ├── 2026-02-09 13-31-01.mkv                                                │
-│  ├── 2026-02-10 10-59-54.mkv                                                │
-│  ├── ...                                                                    │
-│  └── (64 video files)                                                       │
-│                                                                              │
-│  ┌────────────────────────────────────────────────────────────────────────┐ │
-│  │  Remote Client Container                                                │ │
-│  │                                                                         │ │
-│  │  Volume: /data ──► ~/Desktop                                            │ │
-│  │  Volume: /registry ──► ~/.local/share/transcription/                    │ │
-│  │                                                                         │ │
-│  │  1. Scan /data for video/audio files                                    │ │
-│  │  2. Check registry: what's new, pending, done?                          │ │
-│  │  3. For each new file:                                                  │ │
-│  │     - Extract audio (ffmpeg)                                            │ │
-│  │     - Upload to broker                                                  │ │
-│  │     - Save job_id to registry                                           │ │
-│  │  4. Poll broker for completed jobs                                      │ │
-│  │  5. Download results, organize output                                   │ │
-│  │                                                                         │ │
-│  └────────────────────────────────────────────────────────────────────────┘ │
-│                                                                              │
-└──────────────────────────────────────────────────────────────────────────────┘
-                                    │
-                                    │ HTTPS (audio files ~50MB each)
-                                    ▼
-┌──────────────────────────────────────────────────────────────────────────────┐
-│                              Broker (LXC)                                     │
-│                                                                               │
-│  POST /upload ──► Receive audio, enqueue job                                 │
-│  GET /jobs/{id} ──► Job status                                               │
-│  GET /files/{id}/result ──► Download transcription                           │
-│                                                                               │
-└──────────────────────────────────────────────────────────────────────────────┘
-                                    │
-                                    ▼
+                            Your Machine (notebook/desktop)
+
+  ~/Desktop/
+  +-- 2026-02-09 13-31-01.mkv
+  +-- 2026-02-10 10-59-54.mkv
+  +-- meeting-recording.wav
+  +-- ...
+
+  +-----------------------------------------------------------------------+
+  |  Echo Client Container                                                |
+  |                                                                       |
+  |  Volume: /data --> ~/Desktop                                          |
+  |  Volume: /registry --> ~/.local/share/echo/                           |
+  |                                                                       |
+  |  1. Scan /data for video/audio files                                  |
+  |  2. Check registry: what's new, pending, done?                        |
+  |  3. For each new file:                                                |
+  |     - Check if audio is already in target format (WAV 16kHz mono)     |
+  |     - If yes: copy directly (passthrough mode)                        |
+  |     - If no: extract/convert audio with ffmpeg                        |
+  |     - Upload to broker                                                |
+  |     - Save job_id to registry                                         |
+  |  4. Poll broker for completed jobs                                    |
+  |  5. Download results, organize output                                 |
+  |                                                                       |
+  +-----------------------------------------------------------------------+
+                                    |
+                                    | HTTPS (audio files ~50MB each)
+                                    v
+  +-----------------------------------------------------------------------+
+  |                              Broker                                   |
+  |                                                                       |
+  |  POST /upload --> Receive audio, enqueue job                          |
+  |  GET /jobs/{id} --> Job status                                        |
+  |  POST /jobs/batch --> Batch status check                              |
+  |  GET /files/{id}/result --> Download transcription                    |
+  |                                                                       |
+  +-----------------------------------------------------------------------+
+                                    |
+                                    v
                               PostgreSQL
                               (job records persist)
 ```
 
-## Usage
+## Quick Start
 
 ```bash
+# Build from repo root
+docker build -t echo-client -f client/Dockerfile .
+
 # Basic usage - point to a directory
-docker run -v ~/Desktop:/data -v ~/.local/share/transcription:/registry \
-  transcription-client
+docker run --rm \
+  -v ~/Desktop:/data \
+  -v ~/.local/share/echo:/registry \
+  -e ECHO_CLIENT_BROKER_URL=http://broker.echo.grid.local:8080 \
+  echo-client --sync
 
-# With broker URL
-docker run -v ~/Desktop:/data -v ~/.local/share/transcription:/registry \
-  -e BROKER_URL=http://transcription.grid.local:8080 \
-  transcription-client
+# One-shot mode: submit all, exit immediately  
+docker run --rm \
+  -v ~/Desktop:/data \
+  -v ~/.local/share/echo:/registry \
+  -e ECHO_CLIENT_BROKER_URL=http://broker.echo.grid.local:8080 \
+  echo-client --submit-only
 
-# One-shot mode: submit all, exit immediately
-docker run -v ~/Desktop:/data -v ~/.local/share/transcription:/registry \
-  transcription-client --submit-only
+# Watch mode: continuously monitor for new files
+docker run --rm \
+  -v ~/Desktop:/data \
+  -v ~/.local/share/echo:/registry \
+  -e ECHO_CLIENT_BROKER_URL=http://broker.echo.grid.local:8080 \
+  echo-client --watch
+```
 
-# Sync mode: submit all, wait for completion, download results
-docker run -v ~/Desktop:/data -v ~/.local/share/transcription:/registry \
-  transcription-client --sync
+## Supported File Types
 
-# Daemon mode: watch for new files continuously
-docker run -v ~/Desktop:/data -v ~/.local/share/transcription:/registry \
-  transcription-client --watch
+### Video Files
+- `.mp4`, `.mkv`, `.webm`, `.mov`, `.avi`
+- Audio is extracted using ffmpeg before upload
+
+### Audio Files  
+- `.mp3`, `.wav`, `.flac`, `.m4a`, `.ogg`
+- Converted to WAV 16kHz mono (unless already in that format)
+
+### Passthrough Mode
+
+When the client encounters an audio file that's already in the target format (WAV, 16kHz sample rate, mono channel), it skips the ffmpeg conversion and copies the file directly. This avoids unnecessary re-encoding and saves processing time.
+
+The broker also supports passthrough - if it receives a file already in target format, it stores it directly without conversion.
+
+```
+Audio file already WAV 16kHz mono?
+  YES --> Copy directly (passthrough)
+  NO  --> Convert with ffmpeg --> WAV 16kHz mono
 ```
 
 ## Local Registry
 
-The client maintains a local SQLite database to track state across runs:
+The client maintains a SQLite database to track file state across runs:
 
 ```
-~/.local/share/transcription/
-├── registry.db          # SQLite database
-└── cache/               # Extracted audio cache (optional)
-    ├── abc123.wav
-    └── def456.wav
+~/.local/share/echo/
++-- registry.db          # SQLite database
 ```
 
 ### Registry Schema
 
 ```sql
 CREATE TABLE files (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     
     -- Local file info
     local_path TEXT UNIQUE NOT NULL,
-    filename TEXT NOT NULL,
     file_size INTEGER,
     file_hash TEXT,                    -- SHA256 for deduplication
     
     -- Processing state
-    status TEXT DEFAULT 'pending',     -- pending, extracting, uploading, processing, completed, failed
+    status TEXT DEFAULT 'pending',     -- pending, extracting, uploading, 
+                                       -- processing, completed, failed
+    error TEXT,                        -- Error message if failed
     
-    -- Broker job tracking
-    job_id TEXT,                       -- UUID from broker
+    -- Broker job tracking  
+    job_id INTEGER,                    -- PGQueuer job ID from broker
+    file_id TEXT,                      -- UUID for file downloads
     broker_url TEXT,                   -- Which broker handled this
     
     -- Audio extraction
-    audio_path TEXT,                   -- Path to extracted audio
+    audio_path TEXT,                   -- Path to extracted audio (temp)
     audio_duration REAL,               -- Duration in seconds
     
     -- Timestamps
-    discovered_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    submitted_at TIMESTAMP,
-    completed_at TIMESTAMP,
+    discovered_at TEXT,
+    submitted_at TEXT,
+    completed_at TEXT,
     
     -- Result info
     result_downloaded INTEGER DEFAULT 0,
     output_dir TEXT                    -- Where results were saved
 );
-
-CREATE INDEX idx_files_status ON files(status);
-CREATE INDEX idx_files_job_id ON files(job_id);
-CREATE INDEX idx_files_hash ON files(file_hash);
 ```
 
 ### File States
 
 ```
-discovered ──► pending ──► extracting ──► uploading ──► processing ──► completed
-                  │            │             │              │              │
-                  └────────────┴─────────────┴──────────────┴──────────────┘
-                                            │
-                                            ▼
-                                         failed
+pending --> extracting --> uploading --> processing --> completed
+    |           |             |              |
+    +-----------+-------------+--------------+--------> failed
 ```
 
 | Status | Description |
 |--------|-------------|
 | `pending` | File discovered, waiting to process |
-| `extracting` | Extracting audio with ffmpeg |
+| `extracting` | Extracting/converting audio with ffmpeg |
 | `uploading` | Uploading audio to broker |
 | `processing` | Broker accepted, job in queue or running |
 | `completed` | Transcription done, results downloaded |
 | `failed` | Error occurred (see error field) |
 
----
-
 ## Output Structure
 
-The remote client uses **in-place processing** by default - it creates output folders alongside your original files rather than moving them to separate directories.
-
-> **Why?** Unlike server-side directory watching (which uses inbox → processing → completed transitions), the remote client operates on YOUR personal files. You don't want files suddenly moving to different folders. The SQLite registry tracks state instead of file location. See `entrypoints.md` for full rationale.
-
-After processing, the directory looks like:
+After processing, the client creates an output directory alongside each original file:
 
 ```
 ~/Desktop/
-├── 2026-02-09 13-31-01/                    # Created for completed file
-│   ├── 2026-02-09 13-31-01.mkv             # Original file (moved here)
-│   ├── transcript.json                      # Full transcript with metadata
-│   ├── transcript.srt                       # Subtitles
-│   ├── transcript.txt                       # Plain text with timestamps
-│   └── metadata.json                        # Processing metadata
-│
-├── 2026-02-10 10-59-54/
-│   ├── 2026-02-10 10-59-54.mkv
-│   ├── transcript.json
-│   ├── transcript.srt
-│   └── transcript.txt
-│
-├── 2026-02-11 12-01-23.mkv                  # Still pending
-├── 2026-02-11 13-30-16.mkv                  # Still pending
-└── ...
++-- 2026-02-09 13-31-01/                    # Created for completed file
+|   +-- 2026-02-09 13-31-01.mkv             # Original (moved here if configured)
+|   +-- transcript.json                      # Full transcript with metadata
+|   +-- transcript.srt                       # Subtitles
+|   +-- transcript.txt                       # Plain text with timestamps
+|   +-- metadata.json                        # Processing metadata
+|
++-- 2026-02-10 10-59-54/
+|   +-- 2026-02-10 10-59-54.mkv
+|   +-- transcript.json
+|   +-- transcript.srt
+|   +-- transcript.txt
+|   +-- metadata.json
+|
++-- 2026-02-11 12-01-23.mkv                  # Still pending
++-- 2026-02-11 13-30-16.mkv                  # Still pending
 ```
 
 ### metadata.json
@@ -179,19 +190,18 @@ After processing, the directory looks like:
 ```json
 {
   "original_file": "2026-02-09 13-31-01.mkv",
-  "job_id": "550e8400-e29b-41d4-a716-446655440000",
-  "broker_url": "http://transcription.grid.local:8080",
+  "job_id": 42,
+  "file_id": "550e8400-e29b-41d4-a716-446655440000",
+  "broker_url": "http://broker.echo.grid.local:8080",
   
   "source": {
     "file_size_bytes": 1572864000,
-    "duration_seconds": 3600.5,
-    "format": "mkv"
+    "duration_seconds": 3600.5
   },
   
   "processing": {
     "submitted_at": "2026-03-05T15:30:00Z",
-    "completed_at": "2026-03-05T15:45:00Z",
-    "processing_time_seconds": 325
+    "completed_at": "2026-03-05T15:45:00Z"
   },
   
   "result": {
@@ -202,165 +212,25 @@ After processing, the directory looks like:
 }
 ```
 
----
-
-## Client Flow
-
-### 1. Scan Phase
-
-```python
-def scan_directory(data_dir: Path) -> list[Path]:
-    """Find all video/audio files in directory."""
-    extensions = {'.mp4', '.mkv', '.webm', '.mov', '.avi', '.mp3', '.wav', '.m4a'}
-    files = []
-    
-    for path in data_dir.iterdir():
-        if path.is_file() and path.suffix.lower() in extensions:
-            # Skip files already in output directories
-            if not is_in_output_dir(path):
-                files.append(path)
-    
-    return files
-```
-
-### 2. Registry Check
-
-```python
-def sync_registry(files: list[Path], registry: Registry) -> list[Path]:
-    """Update registry with new files, return files needing processing."""
-    to_process = []
-    
-    for path in files:
-        record = registry.get_by_path(path)
-        
-        if record is None:
-            # New file - add to registry
-            registry.add(path, status='pending')
-            to_process.append(path)
-            
-        elif record.status == 'pending':
-            # Already known, still pending
-            to_process.append(path)
-            
-        elif record.status == 'failed':
-            # Retry failed files
-            to_process.append(path)
-            
-        elif record.status == 'processing':
-            # Check if job is actually done
-            if check_job_status(record.job_id) == 'completed':
-                to_process.append(path)  # Need to download results
-                
-        # completed files are skipped
-    
-    return to_process
-```
-
-### 3. Process Phase
-
-```python
-async def process_file(path: Path, registry: Registry, broker: BrokerClient):
-    """Extract audio, upload, track job."""
-    record = registry.get_by_path(path)
-    
-    # Extract audio
-    registry.update(path, status='extracting')
-    audio_path = await extract_audio(path)
-    
-    # Upload to broker
-    registry.update(path, status='uploading', audio_path=audio_path)
-    job_response = await broker.upload(audio_path, original_name=path.name)
-    
-    # Save job ID
-    registry.update(
-        path,
-        status='processing',
-        job_id=job_response['job_id'],
-        submitted_at=datetime.now()
-    )
-```
-
-### 4. Completion Phase
-
-```python
-async def check_and_download_results(registry: Registry, broker: BrokerClient):
-    """Check processing jobs, download completed results."""
-    
-    processing = registry.get_by_status('processing')
-    
-    for record in processing:
-        job = await broker.get_job(record.job_id)
-        
-        if job['status'] == 'successful':
-            # Download results
-            results = await broker.download_results(record.job_id)
-            
-            # Organize output
-            output_dir = organize_output(record.local_path, results)
-            
-            # Update registry
-            registry.update(
-                record.local_path,
-                status='completed',
-                completed_at=datetime.now(),
-                output_dir=output_dir
-            )
-            
-        elif job['status'] in ('exception', 'canceled'):
-            registry.update(
-                record.local_path,
-                status='failed',
-                error=job.get('error')
-            )
-```
-
-### 5. Organize Output
-
-```python
-def organize_output(original_path: Path, results: dict) -> Path:
-    """Create output directory, move original, save transcripts."""
-    
-    # Create output directory (same name as file, without extension)
-    output_dir = original_path.parent / original_path.stem
-    output_dir.mkdir(exist_ok=True)
-    
-    # Move original file into directory
-    new_original_path = output_dir / original_path.name
-    original_path.rename(new_original_path)
-    
-    # Save transcript files
-    for fmt, content in results['files'].items():
-        output_path = output_dir / f"transcript.{fmt}"
-        output_path.write_text(content)
-    
-    # Save metadata
-    metadata_path = output_dir / "metadata.json"
-    metadata_path.write_text(json.dumps(results['metadata'], indent=2))
-    
-    return output_dir
-```
-
----
-
 ## Modes of Operation
 
 ### Submit Only (`--submit-only`)
 
 ```
-1. Scan directory
-2. Extract audio for new files
+1. Scan directory for video/audio files
+2. Extract/convert audio for new files
 3. Upload to broker
-4. Exit immediately
+4. Exit immediately (don't wait for results)
 
 Use case: Submit before going to bed, results ready tomorrow
 ```
 
-### Sync (`--sync`)
+### Sync (`--sync`) - Default
 
 ```
-1. Scan directory
+1. Scan directory for video/audio files
 2. Extract and upload new files
-3. Poll for all pending jobs
+3. Poll for all pending jobs every 30 seconds
 4. Download results as they complete
 5. Exit when all done
 
@@ -370,16 +240,60 @@ Use case: Process a batch and wait for everything
 ### Watch (`--watch`)
 
 ```
-1. Scan directory
+1. Scan directory for video/audio files
 2. Process existing files
-3. Watch for new files (inotify/polling)
+3. Continue scanning at regular intervals
 4. Process new files as they appear
-5. Run until stopped
+5. Run until stopped (Ctrl+C)
 
 Use case: Continuous processing of incoming recordings
 ```
 
----
+## Configuration
+
+All settings use the `ECHO_CLIENT_` environment variable prefix.
+
+### Environment Variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `ECHO_CLIENT_BROKER_URL` | `http://broker.echo.grid.local:8080` | Broker API URL |
+| `ECHO_CLIENT_BROKER_TIMEOUT` | `300` | HTTP timeout in seconds |
+| `ECHO_CLIENT_DATA_DIR` | `/data` | Directory to scan for files |
+| `ECHO_CLIENT_REGISTRY_DIR` | `/registry` | Directory for registry database |
+| `ECHO_CLIENT_POLL_INTERVAL` | `30` | Seconds between status checks |
+| `ECHO_CLIENT_CONCURRENT_UPLOADS` | `2` | Max parallel uploads (1-10) |
+| `ECHO_CLIENT_MOVE_ORIGINAL` | `true` | Move original file into output directory |
+| `ECHO_CLIENT_OUTPUT_FORMATS` | `json,srt,txt` | Output formats to download |
+| `ECHO_CLIENT_LOG_LEVEL` | `INFO` | Log level (DEBUG, INFO, WARNING, ERROR) |
+
+### Audio Extraction Settings
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `ECHO_CLIENT_FFMPEG_PATH` | `ffmpeg` | Path to ffmpeg binary |
+| `ECHO_CLIENT_FFPROBE_PATH` | `ffprobe` | Path to ffprobe binary |
+| `ECHO_CLIENT_AUDIO_FORMAT` | `wav` | Output format (`wav` or `flac`) |
+| `ECHO_CLIENT_AUDIO_SAMPLE_RATE` | `16000` | Sample rate in Hz |
+| `ECHO_CLIENT_AUDIO_CHANNELS` | `1` | Number of channels (mono) |
+
+### CLI Arguments
+
+```bash
+echo-client [OPTIONS]
+
+Options:
+  --version              Show version and exit
+  --submit-only          Submit files and exit immediately
+  --sync                 Submit files and wait for results (default)
+  --watch                Watch for new files continuously
+  --broker-url URL       Override broker URL
+  --data-dir PATH        Override data directory
+  --registry-dir PATH    Override registry directory  
+  --poll-interval SECS   Override poll interval
+  --log-level LEVEL      Set log level (DEBUG, INFO, WARNING, ERROR)
+  --json-logs            Output logs in JSON format
+```
 
 ## Reconnection & Resume
 
@@ -401,182 +315,207 @@ Session 2:
 ```
 
 Even if broker was offline:
-- Jobs are in PostgreSQL
-- Results are stored in broker filesystem
+- Jobs are persisted in PostgreSQL
+- Results are stored in broker filesystem  
 - Client can fetch them when reconnected
 
----
+## Broker API Endpoints
 
-## Broker API Requirements
-
-The client needs these broker endpoints:
+The client uses these broker endpoints:
 
 | Endpoint | Method | Purpose |
 |----------|--------|---------|
-| `/upload` | POST | Upload audio, get job_id |
-| `/jobs/{id}` | GET | Check job status |
-| `/jobs/batch` | POST | Check multiple jobs at once |
-| `/files/{id}/result` | GET | Download transcription files |
 | `/health` | GET | Check broker availability |
+| `/upload` | POST | Upload audio, get job_id and file_id |
+| `/jobs/{id}` | GET | Check single job status |
+| `/jobs/batch` | POST | Check multiple jobs at once |
+| `/files/{id}/result?format=X` | GET | Download transcription in format |
 
 ### Batch Status Check
 
-For efficiency with many jobs:
+For efficiency when tracking many jobs:
 
 ```http
 POST /jobs/batch
 Content-Type: application/json
 
 {
-  "job_ids": ["uuid-1", "uuid-2", "uuid-3", ...]
+  "job_ids": [1, 2, 3, 42, 99]
 }
 
 Response:
 {
   "jobs": {
-    "uuid-1": {"status": "successful", ...},
-    "uuid-2": {"status": "picked", "progress": 45, ...},
-    "uuid-3": {"status": "queued", ...}
+    "1": {"status": "successful", "stage": "complete", "percent": 100},
+    "2": {"status": "picked", "stage": "transcribing", "percent": 45},
+    "3": {"status": "queued", "stage": "queued", "percent": 0}
   }
 }
 ```
 
----
-
-## Configuration
-
-### Environment Variables
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `BROKER_URL` | `http://transcription.grid.local:8080` | Broker API URL |
-| `DATA_DIR` | `/data` | Directory to scan for files |
-| `REGISTRY_DIR` | `/registry` | Directory for registry database |
-| `POLL_INTERVAL` | `30` | Seconds between status checks |
-| `CONCURRENT_UPLOADS` | `2` | Max parallel uploads |
-| `AUDIO_FORMAT` | `wav` | Output format for ffmpeg |
-| `AUDIO_SAMPLE_RATE` | `16000` | Sample rate for extraction |
-
-### Config File (optional)
-
-```yaml
-# /registry/config.yaml
-broker:
-  url: http://transcription.grid.local:8080
-  timeout: 300
-
-processing:
-  concurrent_uploads: 2
-  retry_failed: true
-  retry_delay: 60
-
-audio:
-  format: wav
-  sample_rate: 16000
-  channels: 1
-
-output:
-  move_original: true
-  formats:
-    - json
-    - srt
-    - txt
-```
-
----
-
 ## Docker Image
 
+### Dockerfile
+
 ```dockerfile
+# Build from repo root:
+#   docker build -t echo-client -f client/Dockerfile .
+
 FROM python:3.12-slim
 
 # Install ffmpeg
-RUN apt-get update && apt-get install -y ffmpeg && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ffmpeg && \
+    rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
 # Install dependencies
-COPY requirements.txt .
+COPY client/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy application
-COPY . .
+# Copy shared audio module (lightweight, no sqlalchemy deps)
+COPY shared/__init__.py /app/shared/__init__.py
+COPY shared/audio.py /app/shared/audio.py
+
+# Copy application as a package
+COPY client/ /app/client/
+
+# Add app to Python path
+ENV PYTHONPATH=/app
 
 # Create mount points
 VOLUME ["/data", "/registry"]
 
-ENTRYPOINT ["python", "-m", "transcription_client"]
+# Set environment defaults
+ENV ECHO_CLIENT_DATA_DIR=/data
+ENV ECHO_CLIENT_REGISTRY_DIR=/registry
+ENV ECHO_CLIENT_LOG_LEVEL=INFO
+
+ENTRYPOINT ["python", "-m", "client"]
 CMD ["--sync"]
 ```
 
-### requirements.txt
+### Dependencies (requirements.txt)
 
 ```
 httpx>=0.27.0
 pydantic>=2.0.0
 pydantic-settings>=2.0.0
-rich>=13.0.0          # Nice CLI output
-watchfiles>=0.21.0    # File watching
+structlog>=24.0.0
 ```
 
----
+## Architecture
 
-## CLI Output (using Rich)
-
-```
-$ docker run ... transcription-client --sync
-
-╭─────────────────────────────────────────────────────────────────╮
-│  Transcription Client                                           │
-│  Broker: http://transcription.grid.local:8080 ✓                │
-╰─────────────────────────────────────────────────────────────────╯
-
-Scanning /data... found 64 video files
-
-Registry status:
-  • Pending:    34 files
-  • Processing: 12 files
-  • Completed:  18 files
-
-Processing pending files...
-
-  [1/34] 2026-02-11 12-01-23.mkv
-         ├─ Extracting audio... done (45.2s, 52MB)
-         ├─ Uploading... done (8.3s)
-         └─ Job ID: 550e8400-e29b-41d4-a716-446655440000
-
-  [2/34] 2026-02-11 13-30-16.mkv
-         ├─ Extracting audio... ████████░░░░ 67%
-
-Waiting for results...
-
-  ┌──────────────────────────────┬──────────┬──────────┐
-  │ File                         │ Status   │ Progress │
-  ├──────────────────────────────┼──────────┼──────────┤
-  │ 2026-02-09 13-31-01.mkv      │ complete │ ████████ │
-  │ 2026-02-10 10-59-54.mkv      │ diarize  │ ██████░░ │
-  │ 2026-02-10 14-24-22.mkv      │ transcr. │ ████░░░░ │
-  │ 2026-02-11 12-01-23.mkv      │ queued   │ ░░░░░░░░ │
-  └──────────────────────────────┴──────────┴──────────┘
-
-Downloaded: 2026-02-09 13-31-01.mkv → ~/Desktop/2026-02-09 13-31-01/
-```
-
----
-
-## Summary
+### Component Responsibilities
 
 | Component | Responsibility |
 |-----------|----------------|
-| **Container** | Runs on your machine, accesses your files |
+| **Container** | Runs on your machine, accesses your files via volumes |
+| **Scanner** | Finds video/audio files, skips output directories |
 | **Registry (SQLite)** | Tracks file state across sessions |
-| **ffmpeg** | Extracts audio locally (saves bandwidth) |
-| **Broker API** | Receives audio, manages queue, stores results |
-| **PostgreSQL** | Job persistence (survives disconnection) |
+| **Extractor** | Extracts audio using ffmpeg (or passthrough for WAV 16kHz mono) |
+| **Broker Client** | HTTP client for broker API |
+| **Organizer** | Creates output directories, saves transcripts |
 
-**Key features:**
-- Runs anywhere with Docker
-- Resume after disconnection
-- No need to upload full videos
-- Results organized alongside originals
-- Works offline (queues locally, syncs when connected)
+### Processing Flow
+
+```
+1. SCAN
+   +-- Find all video/audio files in /data
+   +-- Skip files inside output directories
+   +-- Skip files already completed in registry
+
+2. SYNC REGISTRY  
+   +-- Add new files as 'pending'
+   +-- Identify files needing retry (failed)
+   +-- Identify files needing result download (processing)
+
+3. PROCESS EACH FILE
+   +-- Check if already WAV 16kHz mono (passthrough?)
+   +-- Extract/convert audio with ffmpeg if needed
+   +-- Upload to broker
+   +-- Store job_id and file_id in registry
+   +-- Clean up temporary audio file
+
+4. POLL FOR RESULTS
+   +-- Batch check all 'processing' jobs
+   +-- Download results for completed jobs
+   +-- Organize output (create directory, save transcripts)
+   +-- Update registry status
+
+5. REPEAT (watch mode) or EXIT (sync/submit-only mode)
+```
+
+### Shared Code
+
+The client uses `shared/audio.py` for audio format detection:
+
+```python
+from shared.audio import (
+    TARGET_FORMAT,      # "wav"
+    TARGET_SAMPLE_RATE, # 16000
+    TARGET_CHANNELS,    # 1
+    check_target_format,
+    copy_audio_file,
+)
+
+# Check if file needs conversion
+is_target, metadata = await check_target_format(audio_path, "ffprobe")
+
+if is_target:
+    # Passthrough: copy without conversion
+    copy_audio_file(audio_path, output_path)
+else:
+    # Convert with ffmpeg
+    await extract_audio(audio_path, output_path)
+```
+
+This same module is used by the broker, ensuring consistent format detection.
+
+## Troubleshooting
+
+### Common Issues
+
+**"broker_unreachable" error**
+- Check that `ECHO_CLIENT_BROKER_URL` is correct
+- Verify network connectivity to broker
+- Check if broker is running: `curl http://broker:8080/health`
+
+**Files not being detected**
+- Check file extensions are supported (.mp4, .mkv, .wav, etc.)
+- Check files aren't inside output directories (folders with transcripts)
+- Check registry: files may already be marked completed
+
+**"extraction_failed" error**
+- Ensure ffmpeg is installed in container
+- Check file isn't corrupted
+- Check disk space for temporary audio files
+
+**Jobs stuck in "processing"**
+- Check broker and worker are running
+- Check PostgreSQL connectivity
+- Jobs may be queued waiting for worker capacity
+
+### Viewing Registry State
+
+```bash
+# Enter running container
+docker exec -it <container_id> sh
+
+# Query registry
+sqlite3 /registry/registry.db "SELECT local_path, status, job_id FROM files"
+
+# Count by status
+sqlite3 /registry/registry.db "SELECT status, COUNT(*) FROM files GROUP BY status"
+
+# View failed files
+sqlite3 /registry/registry.db "SELECT local_path, error FROM files WHERE status='failed'"
+```
+
+### Resetting a Failed File
+
+```bash
+# Mark file as pending to retry
+sqlite3 /registry/registry.db "UPDATE files SET status='pending', error=NULL WHERE local_path='/data/myfile.mkv'"
+```
