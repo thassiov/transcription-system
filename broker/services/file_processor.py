@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import shutil
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,14 +10,16 @@ from uuid import UUID
 from broker.config import Settings, get_settings
 from broker.log import get_logger
 from broker.services.storage import StorageService, get_storage_service
+from shared.audio import (
+    TARGET_CHANNELS,
+    TARGET_FORMAT,
+    TARGET_SAMPLE_RATE,
+    AudioProbeError,
+    check_target_format,
+    copy_audio_file,
+)
 
 logger = get_logger(__name__)
-
-# Target audio format for transcription
-TARGET_FORMAT = "wav"
-TARGET_CODEC = "pcm_s16le"
-TARGET_SAMPLE_RATE = 16000
-TARGET_CHANNELS = 1
 
 
 # Supported file extensions
@@ -169,7 +170,7 @@ class FileProcessor:
     async def _is_target_format(self, source_path: Path) -> bool:
         """Check if audio file is already in the target format.
 
-        Target format: WAV, pcm_s16le codec, 16kHz sample rate, mono.
+        Uses shared.audio module for format detection.
 
         Args:
             source_path: Path to audio file
@@ -179,27 +180,17 @@ class FileProcessor:
         """
         log = logger.bind(file=source_path.name)
 
-        # Must be a .wav file
-        if source_path.suffix.lower() != ".wav":
-            return False
-
-        try:
-            info = await self._get_audio_info(source_path)
-        except FileProcessingError:
-            return False
-
-        is_target = (
-            info.sample_rate == TARGET_SAMPLE_RATE
-            and info.channels == TARGET_CHANNELS
+        is_target, metadata = await check_target_format(
+            source_path, self.settings.ffprobe_path
         )
 
         if is_target:
             log.info("File already in target format, skipping conversion")
-        else:
+        elif metadata:
             log.debug(
                 "File needs conversion",
-                current_sample_rate=info.sample_rate,
-                current_channels=info.channels,
+                current_sample_rate=metadata.sample_rate,
+                current_channels=metadata.channels,
                 target_sample_rate=TARGET_SAMPLE_RATE,
                 target_channels=TARGET_CHANNELS,
             )
@@ -222,23 +213,24 @@ class FileProcessor:
         log = logger.bind(file_id=str(file_id), source=source_path.name)
 
         # Check if already in target format (audio files only)
-        if self.is_audio(source_path.name) and await self._is_target_format(source_path):
-            # Passthrough: copy file directly to storage
-            log.info("Passthrough mode: copying file without conversion")
-            audio_info = await self._get_audio_info(source_path)
-
-            # Copy to storage location
-            dest_path = self.storage.get_source_path(file_id)
-            dest_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source_path, dest_path)
-
-            return AudioInfo(
-                duration_seconds=audio_info.duration_seconds,
-                sample_rate=audio_info.sample_rate,
-                channels=audio_info.channels,
-                format=TARGET_FORMAT,
-                path=dest_path,
+        if self.is_audio(source_path.name):
+            is_target, metadata = await check_target_format(
+                source_path, self.settings.ffprobe_path
             )
+            if is_target and metadata:
+                # Passthrough: copy file directly to storage
+                log.info("Passthrough mode: copying file without conversion")
+
+                dest_path = self.storage.get_source_path(file_id)
+                copy_audio_file(source_path, dest_path)
+
+                return AudioInfo(
+                    duration_seconds=metadata.duration_seconds,
+                    sample_rate=metadata.sample_rate,
+                    channels=metadata.channels,
+                    format=TARGET_FORMAT,
+                    path=dest_path,
+                )
 
         # Need conversion: use ffmpeg
         log.info("Converting audio with ffmpeg")

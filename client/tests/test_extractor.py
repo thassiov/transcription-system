@@ -8,9 +8,6 @@ import pytest
 
 from client.config import Settings, configure
 from client.extractor import (
-    TARGET_CHANNELS,
-    TARGET_FORMAT,
-    TARGET_SAMPLE_RATE,
     AudioInfo,
     ExtractionError,
     cleanup_audio,
@@ -19,6 +16,7 @@ from client.extractor import (
     get_media_info,
     is_target_format,
 )
+from shared.audio import TARGET_CHANNELS, TARGET_FORMAT, TARGET_SAMPLE_RATE
 
 
 @pytest.fixture
@@ -303,7 +301,7 @@ class TestExtractionError:
 
 
 class TestIsTargetFormat:
-    """Test is_target_format function."""
+    """Test is_target_format function (wrapper around shared.audio)."""
 
     @pytest.mark.asyncio
     async def test_wav_16k_mono_is_target(self, mock_settings: None, tmp_path: Path) -> None:
@@ -311,17 +309,12 @@ class TestIsTargetFormat:
         wav_file = tmp_path / "audio.wav"
         wav_file.touch()
 
-        with patch("client.extractor.get_media_info") as mock_info:
-            mock_info.return_value = {
-                "format": {"duration": "60.0"},
-                "streams": [
-                    {
-                        "codec_type": "audio",
-                        "sample_rate": "16000",
-                        "channels": 1,
-                    },
-                ],
-            }
+        from shared.audio import AudioMetadata
+
+        metadata = AudioMetadata(duration_seconds=60.0, sample_rate=16000, channels=1)
+
+        with patch("client.extractor.check_target_format") as mock_check:
+            mock_check.return_value = (True, metadata)
 
             result = await is_target_format(wav_file)
             assert result is True
@@ -332,9 +325,11 @@ class TestIsTargetFormat:
         mp3_file = tmp_path / "audio.mp3"
         mp3_file.touch()
 
-        # Should return False without even calling ffprobe
-        result = await is_target_format(mp3_file)
-        assert result is False
+        with patch("client.extractor.check_target_format") as mock_check:
+            mock_check.return_value = (False, None)
+
+            result = await is_target_format(mp3_file)
+            assert result is False
 
     @pytest.mark.asyncio
     async def test_wav_wrong_sample_rate_not_target(
@@ -344,17 +339,12 @@ class TestIsTargetFormat:
         wav_file = tmp_path / "audio.wav"
         wav_file.touch()
 
-        with patch("client.extractor.get_media_info") as mock_info:
-            mock_info.return_value = {
-                "format": {"duration": "60.0"},
-                "streams": [
-                    {
-                        "codec_type": "audio",
-                        "sample_rate": "44100",  # Wrong sample rate
-                        "channels": 1,
-                    },
-                ],
-            }
+        from shared.audio import AudioMetadata
+
+        metadata = AudioMetadata(duration_seconds=60.0, sample_rate=44100, channels=1)
+
+        with patch("client.extractor.check_target_format") as mock_check:
+            mock_check.return_value = (False, metadata)
 
             result = await is_target_format(wav_file)
             assert result is False
@@ -365,17 +355,12 @@ class TestIsTargetFormat:
         wav_file = tmp_path / "audio.wav"
         wav_file.touch()
 
-        with patch("client.extractor.get_media_info") as mock_info:
-            mock_info.return_value = {
-                "format": {"duration": "60.0"},
-                "streams": [
-                    {
-                        "codec_type": "audio",
-                        "sample_rate": "16000",
-                        "channels": 2,  # Stereo
-                    },
-                ],
-            }
+        from shared.audio import AudioMetadata
+
+        metadata = AudioMetadata(duration_seconds=60.0, sample_rate=16000, channels=2)
+
+        with patch("client.extractor.check_target_format") as mock_check:
+            mock_check.return_value = (False, metadata)
 
             result = await is_target_format(wav_file)
             assert result is False
@@ -388,8 +373,8 @@ class TestIsTargetFormat:
         wav_file = tmp_path / "audio.wav"
         wav_file.touch()
 
-        with patch("client.extractor.get_media_info") as mock_info:
-            mock_info.side_effect = ExtractionError("ffprobe failed")
+        with patch("client.extractor.check_target_format") as mock_check:
+            mock_check.return_value = (False, None)
 
             result = await is_target_format(wav_file)
             assert result is False
@@ -406,29 +391,21 @@ class TestExtractAudioPassthrough:
         output_dir = tmp_path / "output"
         output_dir.mkdir()
 
-        with patch("client.extractor.is_target_format") as mock_is_target:
-            mock_is_target.return_value = True
+        from shared.audio import AudioMetadata
 
-            with patch("client.extractor.get_media_info") as mock_info:
-                mock_info.return_value = {
-                    "format": {"duration": "60.0"},
-                    "streams": [
-                        {
-                            "codec_type": "audio",
-                            "sample_rate": "16000",
-                            "channels": 1,
-                        },
-                    ],
-                }
+        metadata = AudioMetadata(duration_seconds=60.0, sample_rate=16000, channels=1)
 
-                result = await extract_audio(input_file, output_dir)
+        with patch("client.extractor.check_target_format") as mock_check:
+            mock_check.return_value = (True, metadata)
 
-                assert result.path == output_dir / "audio.wav"
-                assert result.format == TARGET_FORMAT
-                assert result.sample_rate == TARGET_SAMPLE_RATE
-                assert result.channels == TARGET_CHANNELS
-                # File should be copied
-                assert (output_dir / "audio.wav").read_bytes() == b"fake wav content"
+            result = await extract_audio(input_file, output_dir)
+
+            assert result.path == output_dir / "audio.wav"
+            assert result.format == TARGET_FORMAT
+            assert result.sample_rate == TARGET_SAMPLE_RATE
+            assert result.channels == TARGET_CHANNELS
+            # File should be copied
+            assert (output_dir / "audio.wav").read_bytes() == b"fake wav content"
 
     @pytest.mark.asyncio
     async def test_passthrough_no_ffmpeg_call(
@@ -440,22 +417,18 @@ class TestExtractAudioPassthrough:
         output_dir = tmp_path / "output"
         output_dir.mkdir()
 
-        with patch("client.extractor.is_target_format") as mock_is_target:
-            mock_is_target.return_value = True
+        from shared.audio import AudioMetadata
 
-            with patch("client.extractor.get_media_info") as mock_info:
-                mock_info.return_value = {
-                    "format": {"duration": "60.0"},
-                    "streams": [
-                        {"codec_type": "audio", "sample_rate": "16000", "channels": 1},
-                    ],
-                }
+        metadata = AudioMetadata(duration_seconds=60.0, sample_rate=16000, channels=1)
 
-                with patch("asyncio.create_subprocess_exec") as mock_exec:
-                    await extract_audio(input_file, output_dir)
+        with patch("client.extractor.check_target_format") as mock_check:
+            mock_check.return_value = (True, metadata)
 
-                    # ffmpeg should NOT be called in passthrough mode
-                    mock_exec.assert_not_called()
+            with patch("asyncio.create_subprocess_exec") as mock_exec:
+                await extract_audio(input_file, output_dir)
+
+                # ffmpeg should NOT be called in passthrough mode
+                mock_exec.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_non_target_uses_ffmpeg(self, mock_settings: None, tmp_path: Path) -> None:
@@ -467,8 +440,8 @@ class TestExtractAudioPassthrough:
 
         expected_output = output_dir / "video.wav"
 
-        with patch("client.extractor.is_target_format") as mock_is_target:
-            mock_is_target.return_value = False
+        with patch("client.extractor.check_target_format") as mock_check:
+            mock_check.return_value = (False, None)
 
             with patch("client.extractor.get_duration") as mock_duration:
                 mock_duration.return_value = 60.0

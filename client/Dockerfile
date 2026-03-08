@@ -1,4 +1,8 @@
 # Echo Remote Client Dockerfile
+#
+# Build from repo root:
+#   docker build -t echo-client -f client/Dockerfile .
+#
 FROM python:3.12-slim
 
 # Install ffmpeg
@@ -9,11 +13,15 @@ RUN apt-get update && \
 WORKDIR /app
 
 # Install dependencies
-COPY requirements.txt .
+COPY client/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+# Copy shared audio module (lightweight, no sqlalchemy deps)
+COPY shared/__init__.py /app/shared/__init__.py
+COPY shared/audio.py /app/shared/audio.py
+
 # Copy application as a package
-COPY . /app/client/
+COPY client/ /app/client/
 
 # Add app to Python path
 ENV PYTHONPATH=/app

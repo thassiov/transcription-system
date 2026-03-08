@@ -565,18 +565,19 @@ class TestExtractAudioPassthrough:
         source_path.write_bytes(b"fake wav content")
         file_id = uuid4()
 
-        # Mock is_target_format to return True
-        with patch.object(processor, "_is_target_format", return_value=True):
-            with patch.object(processor, "_get_audio_info") as mock_info:
-                mock_info.return_value = AudioInfo(
-                    duration_seconds=60.0,
-                    sample_rate=TARGET_SAMPLE_RATE,
-                    channels=TARGET_CHANNELS,
-                    format=TARGET_FORMAT,
-                    path=source_path,
-                )
+        from shared.audio import AudioMetadata
 
-                result = await processor._extract_audio(source_path, file_id)
+        metadata = AudioMetadata(
+            duration_seconds=60.0,
+            sample_rate=TARGET_SAMPLE_RATE,
+            channels=TARGET_CHANNELS,
+        )
+
+        with patch(
+            "broker.services.file_processor.check_target_format",
+            return_value=(True, metadata),
+        ):
+            result = await processor._extract_audio(source_path, file_id)
 
         assert result.sample_rate == TARGET_SAMPLE_RATE
         assert result.channels == TARGET_CHANNELS
@@ -592,23 +593,25 @@ class TestExtractAudioPassthrough:
         source_path.write_bytes(b"fake wav content")
         file_id = uuid4()
 
-        with patch.object(processor, "_is_target_format", return_value=True):
-            with patch.object(processor, "_get_audio_info") as mock_info:
-                mock_info.return_value = AudioInfo(
-                    duration_seconds=60.0,
-                    sample_rate=16000,
-                    channels=1,
-                    format="wav",
-                    path=source_path,
-                )
+        from shared.audio import AudioMetadata
 
-                with patch(
-                    "broker.services.file_processor.asyncio.create_subprocess_exec"
-                ) as mock_exec:
-                    await processor._extract_audio(source_path, file_id)
+        metadata = AudioMetadata(
+            duration_seconds=60.0,
+            sample_rate=16000,
+            channels=1,
+        )
 
-                    # ffmpeg should NOT be called in passthrough mode
-                    mock_exec.assert_not_called()
+        with patch(
+            "broker.services.file_processor.check_target_format",
+            return_value=(True, metadata),
+        ):
+            with patch(
+                "broker.services.file_processor.asyncio.create_subprocess_exec"
+            ) as mock_exec:
+                await processor._extract_audio(source_path, file_id)
+
+                # ffmpeg should NOT be called in passthrough mode
+                mock_exec.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_non_target_uses_ffmpeg(self, processor, mock_storage):
@@ -616,7 +619,10 @@ class TestExtractAudioPassthrough:
         source_path = Path("/tmp/video.mp4")
         file_id = uuid4()
 
-        with patch.object(processor, "_is_target_format", return_value=False):
+        with patch(
+            "broker.services.file_processor.check_target_format",
+            return_value=(False, None),
+        ):
             # Mock ffmpeg process
             mock_process = AsyncMock()
             mock_process.returncode = 0
@@ -650,8 +656,10 @@ class TestExtractAudioPassthrough:
         source_path = Path("/tmp/video.mp4")
         file_id = uuid4()
 
-        # is_audio returns False for video, so _is_target_format should not be checked
-        with patch.object(processor, "_is_target_format") as mock_is_target:
+        # is_audio returns False for video, so check_target_format should not be called
+        with patch(
+            "broker.services.file_processor.check_target_format"
+        ) as mock_check:
             # Mock ffmpeg process
             mock_process = AsyncMock()
             mock_process.returncode = 0
@@ -675,8 +683,8 @@ class TestExtractAudioPassthrough:
                         with patch.object(Path, "unlink"):
                             await processor._extract_audio(source_path, file_id)
 
-            # _is_target_format should not be called for video files
-            mock_is_target.assert_not_called()
+            # check_target_format should not be called for video files
+            mock_check.assert_not_called()
 
 
 # Integration tests that require ffmpeg would be marked with @pytest.mark.integration

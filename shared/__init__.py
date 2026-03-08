@@ -1,54 +1,17 @@
-"""Shared modules for the transcription system."""
+"""Shared modules for the transcription system.
 
-from shared.db import (
-    check_connection,
-    close_connections,
-    get_engine,
-    get_session,
-    init_db,
-    session_scope,
-)
-from shared.jobs import (
-    cancel_job,
-    claim_next_job,
-    complete_job,
-    create_job,
-    fail_job,
-    find_duplicate_job,
-    get_job,
-    get_pending_jobs,
-    get_queue_stats,
-    get_recent_jobs,
-    recover_stale_jobs,
-    update_job_stage,
-)
-from shared.models import Job, JobStatus, Setting, Worker, WorkerStatus
+Submodules:
+- shared.audio: Audio format detection and conversion utilities
+- shared.db: Database connection and session management (requires sqlalchemy)
+- shared.jobs: Job queue operations (requires sqlalchemy)
+- shared.models: SQLAlchemy models (requires sqlalchemy)
 
-__all__ = [
-    # Database
-    "check_connection",
-    "close_connections",
-    "get_engine",
-    "get_session",
-    "init_db",
-    "session_scope",
-    # Job operations
-    "cancel_job",
-    "claim_next_job",
-    "complete_job",
-    "create_job",
-    "fail_job",
-    "find_duplicate_job",
-    "get_job",
-    "get_pending_jobs",
-    "get_queue_stats",
-    "get_recent_jobs",
-    "recover_stale_jobs",
-    "update_job_stage",
-    # Models
-    "Job",
-    "JobStatus",
-    "Setting",
-    "Worker",
-    "WorkerStatus",
-]
+Note: Import submodules directly to avoid loading unnecessary dependencies.
+Example: `from shared.audio import check_target_format`
+"""
+
+# Don't import heavy dependencies at module level.
+# Users should import specific submodules directly:
+#   from shared.audio import check_target_format
+#   from shared.db import get_session
+#   from shared.jobs import create_job

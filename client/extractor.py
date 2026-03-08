@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import shutil
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -11,13 +10,16 @@ from pathlib import Path
 import structlog
 
 from client.config import get_settings
+from shared.audio import (
+    TARGET_CHANNELS,
+    TARGET_FORMAT,
+    TARGET_SAMPLE_RATE,
+    AudioProbeError,
+    check_target_format,
+    copy_audio_file,
+)
 
 logger = structlog.get_logger(__name__)
-
-# Target audio format for transcription
-TARGET_FORMAT = "wav"
-TARGET_SAMPLE_RATE = 16000
-TARGET_CHANNELS = 1
 
 
 @dataclass
@@ -109,10 +111,10 @@ async def get_duration(input_path: Path) -> float:
     raise ExtractionError("Could not determine media duration")
 
 
-async def is_target_format(input_path: Path) -> bool:
+async def is_target_format_with_logging(input_path: Path) -> bool:
     """Check if audio file is already in the target format.
 
-    Target format: WAV, 16kHz sample rate, mono.
+    Uses shared.audio module for format detection, adds logging.
 
     Args:
         input_path: Path to audio file
@@ -121,42 +123,30 @@ async def is_target_format(input_path: Path) -> bool:
         True if file matches target format exactly
     """
     log = logger.bind(file=input_path.name)
+    settings = get_settings()
 
-    # Must be a .wav file
-    if input_path.suffix.lower() != ".wav":
-        return False
+    is_target, metadata = await check_target_format(input_path, settings.ffprobe_path)
 
-    try:
-        info = await get_media_info(input_path)
-    except ExtractionError:
-        return False
-
-    # Find audio stream
-    audio_stream = next(
-        (s for s in info.get("streams", []) if s.get("codec_type") == "audio"),
-        None,
-    )
-
-    if not audio_stream:
-        return False
-
-    sample_rate = int(audio_stream.get("sample_rate", 0))
-    channels = int(audio_stream.get("channels", 0))
-
-    is_target = sample_rate == TARGET_SAMPLE_RATE and channels == TARGET_CHANNELS
-
-    if is_target:
-        log.info("file_already_target_format", sample_rate=sample_rate, channels=channels)
-    else:
+    if is_target and metadata:
+        log.info(
+            "file_already_target_format",
+            sample_rate=metadata.sample_rate,
+            channels=metadata.channels,
+        )
+    elif metadata:
         log.debug(
             "file_needs_conversion",
-            current_sample_rate=sample_rate,
-            current_channels=channels,
+            current_sample_rate=metadata.sample_rate,
+            current_channels=metadata.channels,
             target_sample_rate=TARGET_SAMPLE_RATE,
             target_channels=TARGET_CHANNELS,
         )
 
     return is_target
+
+
+# Backward-compatible alias
+is_target_format = is_target_format_with_logging
 
 
 async def extract_audio(
@@ -198,27 +188,19 @@ async def extract_audio(
     )
 
     # Check if file is already in target format (passthrough mode)
-    if await is_target_format(input_path):
+    is_target, metadata = await check_target_format(input_path, settings.ffprobe_path)
+    if is_target and metadata:
         log.info("passthrough_mode", reason="file already in target format")
 
-        # Copy file to output location
-        shutil.copy2(input_path, output_path)
-
-        # Get file info
-        info = await get_media_info(output_path)
-        duration = float(info.get("format", {}).get("duration", 0))
+        # Copy file to output location using shared utility
+        copy_audio_file(input_path, output_path)
         size_bytes = output_path.stat().st_size
-
-        audio_stream = next(
-            (s for s in info.get("streams", []) if s.get("codec_type") == "audio"),
-            {},
-        )
 
         return AudioInfo(
             path=output_path,
-            duration=duration,
-            sample_rate=int(audio_stream.get("sample_rate", TARGET_SAMPLE_RATE)),
-            channels=int(audio_stream.get("channels", TARGET_CHANNELS)),
+            duration=metadata.duration_seconds,
+            sample_rate=metadata.sample_rate,
+            channels=metadata.channels,
             format=TARGET_FORMAT,
             size_bytes=size_bytes,
         )
