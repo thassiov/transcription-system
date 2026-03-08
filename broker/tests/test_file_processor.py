@@ -10,6 +10,9 @@ import pytest
 from broker.services.file_processor import (
     ALLOWED_EXTENSIONS,
     AUDIO_EXTENSIONS,
+    TARGET_CHANNELS,
+    TARGET_FORMAT,
+    TARGET_SAMPLE_RATE,
     VIDEO_EXTENSIONS,
     AudioInfo,
     FileProcessingError,
@@ -411,6 +414,269 @@ class TestGetAudioInfo:
         with patch("broker.services.file_processor.asyncio.create_subprocess_exec", return_value=mock_process):
             with pytest.raises(FileProcessingError, match="ffprobe failed"):
                 await processor._get_audio_info(audio_path)
+
+
+class TestIsTargetFormat:
+    """Test _is_target_format method."""
+
+    @pytest.fixture
+    def mock_settings(self):
+        settings = MagicMock()
+        settings.ffprobe_path = "ffprobe"
+        settings.audio_format = "wav"
+        settings.audio_sample_rate = 16000
+        settings.audio_channels = 1
+        return settings
+
+    @pytest.fixture
+    def processor(self, mock_settings):
+        return FileProcessor(settings=mock_settings, storage=MagicMock())
+
+    @pytest.mark.asyncio
+    async def test_wav_16k_mono_is_target(self, processor):
+        """Test that WAV 16kHz mono is recognized as target format."""
+        wav_path = Path("/tmp/test.wav")
+
+        ffprobe_output = json.dumps({
+            "streams": [{
+                "codec_type": "audio",
+                "sample_rate": "16000",
+                "channels": 1,
+            }],
+            "format": {"duration": "60.0"},
+        })
+
+        mock_process = AsyncMock()
+        mock_process.returncode = 0
+        mock_process.communicate = AsyncMock(return_value=(ffprobe_output.encode(), b""))
+
+        with patch(
+            "broker.services.file_processor.asyncio.create_subprocess_exec",
+            return_value=mock_process,
+        ):
+            result = await processor._is_target_format(wav_path)
+
+        assert result is True
+
+    @pytest.mark.asyncio
+    async def test_non_wav_not_target(self, processor):
+        """Test that non-WAV files are not target format."""
+        mp3_path = Path("/tmp/test.mp3")
+
+        # Should return False without calling ffprobe
+        result = await processor._is_target_format(mp3_path)
+        assert result is False
+
+    @pytest.mark.asyncio
+    async def test_wav_wrong_sample_rate_not_target(self, processor):
+        """Test that WAV with wrong sample rate is not target format."""
+        wav_path = Path("/tmp/test.wav")
+
+        ffprobe_output = json.dumps({
+            "streams": [{
+                "codec_type": "audio",
+                "sample_rate": "44100",  # Wrong sample rate
+                "channels": 1,
+            }],
+            "format": {"duration": "60.0"},
+        })
+
+        mock_process = AsyncMock()
+        mock_process.returncode = 0
+        mock_process.communicate = AsyncMock(return_value=(ffprobe_output.encode(), b""))
+
+        with patch(
+            "broker.services.file_processor.asyncio.create_subprocess_exec",
+            return_value=mock_process,
+        ):
+            result = await processor._is_target_format(wav_path)
+
+        assert result is False
+
+    @pytest.mark.asyncio
+    async def test_wav_stereo_not_target(self, processor):
+        """Test that stereo WAV is not target format."""
+        wav_path = Path("/tmp/test.wav")
+
+        ffprobe_output = json.dumps({
+            "streams": [{
+                "codec_type": "audio",
+                "sample_rate": "16000",
+                "channels": 2,  # Stereo
+            }],
+            "format": {"duration": "60.0"},
+        })
+
+        mock_process = AsyncMock()
+        mock_process.returncode = 0
+        mock_process.communicate = AsyncMock(return_value=(ffprobe_output.encode(), b""))
+
+        with patch(
+            "broker.services.file_processor.asyncio.create_subprocess_exec",
+            return_value=mock_process,
+        ):
+            result = await processor._is_target_format(wav_path)
+
+        assert result is False
+
+    @pytest.mark.asyncio
+    async def test_ffprobe_error_returns_false(self, processor):
+        """Test that ffprobe errors return False (needs conversion)."""
+        wav_path = Path("/tmp/test.wav")
+
+        with patch.object(
+            processor, "_get_audio_info", side_effect=FileProcessingError("ffprobe failed")
+        ):
+            result = await processor._is_target_format(wav_path)
+
+        assert result is False
+
+
+class TestExtractAudioPassthrough:
+    """Test _extract_audio passthrough mode."""
+
+    @pytest.fixture
+    def mock_settings(self):
+        settings = MagicMock()
+        settings.ffmpeg_path = "ffmpeg"
+        settings.ffprobe_path = "ffprobe"
+        settings.audio_format = "wav"
+        settings.audio_sample_rate = 16000
+        settings.audio_channels = 1
+        return settings
+
+    @pytest.fixture
+    def mock_storage(self, tmp_path):
+        storage = MagicMock()
+        dest_path = tmp_path / "source.wav"
+        storage.get_source_path.return_value = dest_path
+        storage.save_source_audio = AsyncMock()
+        return storage
+
+    @pytest.fixture
+    def processor(self, mock_settings, mock_storage):
+        return FileProcessor(settings=mock_settings, storage=mock_storage)
+
+    @pytest.mark.asyncio
+    async def test_passthrough_copies_file(self, processor, mock_storage, tmp_path):
+        """Test that target format files are copied without ffmpeg."""
+        # Create source file
+        source_path = tmp_path / "input.wav"
+        source_path.write_bytes(b"fake wav content")
+        file_id = uuid4()
+
+        # Mock is_target_format to return True
+        with patch.object(processor, "_is_target_format", return_value=True):
+            with patch.object(processor, "_get_audio_info") as mock_info:
+                mock_info.return_value = AudioInfo(
+                    duration_seconds=60.0,
+                    sample_rate=TARGET_SAMPLE_RATE,
+                    channels=TARGET_CHANNELS,
+                    format=TARGET_FORMAT,
+                    path=source_path,
+                )
+
+                result = await processor._extract_audio(source_path, file_id)
+
+        assert result.sample_rate == TARGET_SAMPLE_RATE
+        assert result.channels == TARGET_CHANNELS
+        assert result.format == TARGET_FORMAT
+        # File should be copied to storage location
+        dest_path = mock_storage.get_source_path(file_id)
+        assert dest_path.read_bytes() == b"fake wav content"
+
+    @pytest.mark.asyncio
+    async def test_passthrough_no_ffmpeg_call(self, processor, mock_storage, tmp_path):
+        """Test that passthrough mode doesn't call ffmpeg."""
+        source_path = tmp_path / "input.wav"
+        source_path.write_bytes(b"fake wav content")
+        file_id = uuid4()
+
+        with patch.object(processor, "_is_target_format", return_value=True):
+            with patch.object(processor, "_get_audio_info") as mock_info:
+                mock_info.return_value = AudioInfo(
+                    duration_seconds=60.0,
+                    sample_rate=16000,
+                    channels=1,
+                    format="wav",
+                    path=source_path,
+                )
+
+                with patch(
+                    "broker.services.file_processor.asyncio.create_subprocess_exec"
+                ) as mock_exec:
+                    await processor._extract_audio(source_path, file_id)
+
+                    # ffmpeg should NOT be called in passthrough mode
+                    mock_exec.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_non_target_uses_ffmpeg(self, processor, mock_storage):
+        """Test that non-target format files use ffmpeg."""
+        source_path = Path("/tmp/video.mp4")
+        file_id = uuid4()
+
+        with patch.object(processor, "_is_target_format", return_value=False):
+            # Mock ffmpeg process
+            mock_process = AsyncMock()
+            mock_process.returncode = 0
+            mock_process.communicate = AsyncMock(return_value=(b"", b""))
+
+            # Mock ffprobe for _get_audio_info
+            ffprobe_output = json.dumps({
+                "streams": [{"codec_type": "audio", "sample_rate": "16000", "channels": 1}],
+                "format": {"duration": "30.0"},
+            })
+            mock_ffprobe = AsyncMock()
+            mock_ffprobe.returncode = 0
+            mock_ffprobe.communicate = AsyncMock(return_value=(ffprobe_output.encode(), b""))
+
+            with patch(
+                "broker.services.file_processor.asyncio.create_subprocess_exec"
+            ) as mock_exec:
+                mock_exec.side_effect = [mock_process, mock_ffprobe]
+
+                with patch("broker.services.file_processor.tempfile.NamedTemporaryFile"):
+                    with patch.object(Path, "exists", return_value=False):
+                        with patch.object(Path, "unlink"):
+                            await processor._extract_audio(source_path, file_id)
+
+                # ffmpeg SHOULD be called for non-target format
+                assert mock_exec.call_count >= 1
+
+    @pytest.mark.asyncio
+    async def test_video_files_always_use_ffmpeg(self, processor, mock_storage):
+        """Test that video files never use passthrough."""
+        source_path = Path("/tmp/video.mp4")
+        file_id = uuid4()
+
+        # is_audio returns False for video, so _is_target_format should not be checked
+        with patch.object(processor, "_is_target_format") as mock_is_target:
+            # Mock ffmpeg process
+            mock_process = AsyncMock()
+            mock_process.returncode = 0
+            mock_process.communicate = AsyncMock(return_value=(b"", b""))
+
+            ffprobe_output = json.dumps({
+                "streams": [{"codec_type": "audio", "sample_rate": "16000", "channels": 1}],
+                "format": {"duration": "30.0"},
+            })
+            mock_ffprobe = AsyncMock()
+            mock_ffprobe.returncode = 0
+            mock_ffprobe.communicate = AsyncMock(return_value=(ffprobe_output.encode(), b""))
+
+            with patch(
+                "broker.services.file_processor.asyncio.create_subprocess_exec"
+            ) as mock_exec:
+                mock_exec.side_effect = [mock_process, mock_ffprobe]
+
+                with patch("broker.services.file_processor.tempfile.NamedTemporaryFile"):
+                    with patch.object(Path, "exists", return_value=False):
+                        with patch.object(Path, "unlink"):
+                            await processor._extract_audio(source_path, file_id)
+
+            # _is_target_format should not be called for video files
+            mock_is_target.assert_not_called()
 
 
 # Integration tests that require ffmpeg would be marked with @pytest.mark.integration

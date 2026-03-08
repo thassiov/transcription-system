@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import shutil
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,6 +13,12 @@ from broker.log import get_logger
 from broker.services.storage import StorageService, get_storage_service
 
 logger = get_logger(__name__)
+
+# Target audio format for transcription
+TARGET_FORMAT = "wav"
+TARGET_CODEC = "pcm_s16le"
+TARGET_SAMPLE_RATE = 16000
+TARGET_CHANNELS = 1
 
 
 # Supported file extensions
@@ -159,8 +166,51 @@ class FileProcessor:
             log.error("File processing failed", error=str(e))
             raise FileProcessingError(f"Failed to process file: {e}") from e
 
+    async def _is_target_format(self, source_path: Path) -> bool:
+        """Check if audio file is already in the target format.
+
+        Target format: WAV, pcm_s16le codec, 16kHz sample rate, mono.
+
+        Args:
+            source_path: Path to audio file
+
+        Returns:
+            True if file matches target format exactly
+        """
+        log = logger.bind(file=source_path.name)
+
+        # Must be a .wav file
+        if source_path.suffix.lower() != ".wav":
+            return False
+
+        try:
+            info = await self._get_audio_info(source_path)
+        except FileProcessingError:
+            return False
+
+        is_target = (
+            info.sample_rate == TARGET_SAMPLE_RATE
+            and info.channels == TARGET_CHANNELS
+        )
+
+        if is_target:
+            log.info("File already in target format, skipping conversion")
+        else:
+            log.debug(
+                "File needs conversion",
+                current_sample_rate=info.sample_rate,
+                current_channels=info.channels,
+                target_sample_rate=TARGET_SAMPLE_RATE,
+                target_channels=TARGET_CHANNELS,
+            )
+
+        return is_target
+
     async def _extract_audio(self, source_path: Path, file_id: UUID) -> AudioInfo:
         """Extract audio from video or convert audio format.
+
+        If the source is already WAV 16kHz mono, it's copied directly
+        without re-encoding. Otherwise, ffmpeg converts to target format.
 
         Args:
             source_path: Path to source file
@@ -169,6 +219,30 @@ class FileProcessor:
         Returns:
             AudioInfo with metadata
         """
+        log = logger.bind(file_id=str(file_id), source=source_path.name)
+
+        # Check if already in target format (audio files only)
+        if self.is_audio(source_path.name) and await self._is_target_format(source_path):
+            # Passthrough: copy file directly to storage
+            log.info("Passthrough mode: copying file without conversion")
+            audio_info = await self._get_audio_info(source_path)
+
+            # Copy to storage location
+            dest_path = self.storage.get_source_path(file_id)
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source_path, dest_path)
+
+            return AudioInfo(
+                duration_seconds=audio_info.duration_seconds,
+                sample_rate=audio_info.sample_rate,
+                channels=audio_info.channels,
+                format=TARGET_FORMAT,
+                path=dest_path,
+            )
+
+        # Need conversion: use ffmpeg
+        log.info("Converting audio with ffmpeg")
+
         # Create temp file for extraction
         with tempfile.NamedTemporaryFile(
             suffix=f".{self.settings.audio_format}",

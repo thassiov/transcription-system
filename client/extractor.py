@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import shutil
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -12,6 +13,11 @@ import structlog
 from client.config import get_settings
 
 logger = structlog.get_logger(__name__)
+
+# Target audio format for transcription
+TARGET_FORMAT = "wav"
+TARGET_SAMPLE_RATE = 16000
+TARGET_CHANNELS = 1
 
 
 @dataclass
@@ -103,6 +109,56 @@ async def get_duration(input_path: Path) -> float:
     raise ExtractionError("Could not determine media duration")
 
 
+async def is_target_format(input_path: Path) -> bool:
+    """Check if audio file is already in the target format.
+
+    Target format: WAV, 16kHz sample rate, mono.
+
+    Args:
+        input_path: Path to audio file
+
+    Returns:
+        True if file matches target format exactly
+    """
+    log = logger.bind(file=input_path.name)
+
+    # Must be a .wav file
+    if input_path.suffix.lower() != ".wav":
+        return False
+
+    try:
+        info = await get_media_info(input_path)
+    except ExtractionError:
+        return False
+
+    # Find audio stream
+    audio_stream = next(
+        (s for s in info.get("streams", []) if s.get("codec_type") == "audio"),
+        None,
+    )
+
+    if not audio_stream:
+        return False
+
+    sample_rate = int(audio_stream.get("sample_rate", 0))
+    channels = int(audio_stream.get("channels", 0))
+
+    is_target = sample_rate == TARGET_SAMPLE_RATE and channels == TARGET_CHANNELS
+
+    if is_target:
+        log.info("file_already_target_format", sample_rate=sample_rate, channels=channels)
+    else:
+        log.debug(
+            "file_needs_conversion",
+            current_sample_rate=sample_rate,
+            current_channels=channels,
+            target_sample_rate=TARGET_SAMPLE_RATE,
+            target_channels=TARGET_CHANNELS,
+        )
+
+    return is_target
+
+
 async def extract_audio(
     input_path: Path,
     output_dir: Path | None = None,
@@ -110,8 +166,9 @@ async def extract_audio(
 ) -> AudioInfo:
     """Extract audio from a media file.
 
-    Extracts audio track to WAV format with configurable sample rate
-    and channels. Uses a temporary directory if output_dir is not specified.
+    If the input is already WAV 16kHz mono, it's copied directly without
+    re-encoding. Otherwise, extracts/converts to WAV format with the
+    configured sample rate and channels.
 
     Args:
         input_path: Path to source media file
@@ -139,6 +196,34 @@ async def extract_audio(
         format=settings.audio_format,
         sample_rate=settings.audio_sample_rate,
     )
+
+    # Check if file is already in target format (passthrough mode)
+    if await is_target_format(input_path):
+        log.info("passthrough_mode", reason="file already in target format")
+
+        # Copy file to output location
+        shutil.copy2(input_path, output_path)
+
+        # Get file info
+        info = await get_media_info(output_path)
+        duration = float(info.get("format", {}).get("duration", 0))
+        size_bytes = output_path.stat().st_size
+
+        audio_stream = next(
+            (s for s in info.get("streams", []) if s.get("codec_type") == "audio"),
+            {},
+        )
+
+        return AudioInfo(
+            path=output_path,
+            duration=duration,
+            sample_rate=int(audio_stream.get("sample_rate", TARGET_SAMPLE_RATE)),
+            channels=int(audio_stream.get("channels", TARGET_CHANNELS)),
+            format=TARGET_FORMAT,
+            size_bytes=size_bytes,
+        )
+
+    # Need conversion: use ffmpeg
     log.info("extracting_audio")
 
     # Get input duration for progress calculation
