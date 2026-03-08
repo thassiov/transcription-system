@@ -3,6 +3,7 @@
 import asyncio
 import json
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -105,7 +106,7 @@ async def get_duration(input_path: Path) -> float:
 async def extract_audio(
     input_path: Path,
     output_dir: Path | None = None,
-    progress_callback: callable | None = None,
+    progress_callback: Callable[..., None] | None = None,
 ) -> AudioInfo:
     """Extract audio from a media file.
 

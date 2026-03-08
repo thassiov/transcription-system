@@ -12,8 +12,11 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy application
-COPY . .
+# Copy application as a package
+COPY . /app/client/
+
+# Add app to Python path
+ENV PYTHONPATH=/app
 
 # Create mount points
 VOLUME ["/data", "/registry"]

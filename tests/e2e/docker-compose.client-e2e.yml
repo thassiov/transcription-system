@@ -1,0 +1,52 @@
+# Echo Client E2E Test Stack
+#
+# Extends the base E2E stack with the client container.
+# Used to test the full client -> broker -> worker flow.
+#
+# Usage:
+#   cd /storage/dev/personal/echo
+#   # Create test files
+#   mkdir -p /tmp/echo-e2e/{input,output}
+#   cp some-audio.wav /tmp/echo-e2e/input/
+#
+#   # Start stack
+#   docker compose -f tests/e2e/docker-compose.e2e.yml -f tests/e2e/docker-compose.client-e2e.yml up -d --build
+#
+#   # Watch client logs
+#   docker logs -f echo-test-client
+#
+#   # Check output
+#   ls /tmp/echo-e2e/output/
+#
+#   # Cleanup
+#   docker compose -f tests/e2e/docker-compose.e2e.yml -f tests/e2e/docker-compose.client-e2e.yml down -v
+
+services:
+  # Echo Client (file watcher mode)
+  client:
+    build:
+      context: ../../client
+      dockerfile: Dockerfile
+    container_name: echo-test-client
+    environment:
+      ECHO_CLIENT_BROKER_URL: "http://broker:8080"
+      ECHO_CLIENT_DATA_DIR: "/data"
+      ECHO_CLIENT_OUTPUT_DIR: "/output"
+      ECHO_CLIENT_REGISTRY_DIR: "/registry"
+      ECHO_CLIENT_LOG_LEVEL: "DEBUG"
+      ECHO_CLIENT_OUTPUT_FORMATS: '["json", "srt", "txt"]'
+      ECHO_CLIENT_POLL_INTERVAL: "2"  # Fast polling for tests
+    volumes:
+      - client-input:/data:ro        # Input files (read-only)
+      - client-output:/output        # Output directory
+      - client-registry:/registry    # SQLite registry
+    depends_on:
+      broker:
+        condition: service_healthy
+    # Run in sync mode (one-shot: scan, upload, wait, download)
+    command: ["--sync"]
+
+volumes:
+  client-input:
+  client-output:
+  client-registry:

@@ -322,25 +322,50 @@ class JobService:
         Returns:
             Dict mapping job_id string to status
         """
+        # Query both active queue and completed jobs log
+        # PGQueuer moves completed jobs to pgqueuer_log after completion
         rows = await fetch_all(
             """
+            WITH active_jobs AS (
+                -- Jobs currently in the queue
+                SELECT id AS job_id, status
+                FROM pgqueuer
+                WHERE id = ANY($1)
+            ),
+            completed_jobs AS (
+                -- Completed/failed jobs (get most recent status per job)
+                SELECT DISTINCT ON (job_id) job_id, status
+                FROM pgqueuer_log
+                WHERE job_id = ANY($1)
+                ORDER BY job_id, created DESC
+            ),
+            job_statuses AS (
+                SELECT * FROM active_jobs
+                UNION ALL
+                SELECT * FROM completed_jobs
+            )
             SELECT
-                pq.id AS job_id,
-                pq.status,
+                js.job_id,
+                js.status,
                 jp.stage,
                 jp.percent,
                 jm.completed_at
-            FROM pgqueuer pq
-            LEFT JOIN job_progress jp ON pq.id = jp.job_id
-            LEFT JOIN job_metadata jm ON pq.id = jm.job_id
-            WHERE pq.id = ANY($1)
+            FROM job_statuses js
+            LEFT JOIN job_progress jp ON js.job_id = jp.job_id
+            LEFT JOIN job_metadata jm ON js.job_id = jm.job_id
             """,
             job_ids,
         )
 
         result = {}
         for row in rows:
-            result[str(row["job_id"])] = JobBatchStatus(
+            job_id_str = str(row["job_id"])
+            # If job appears in both tables, prefer the completed status
+            if job_id_str in result:
+                existing = result[job_id_str]
+                if existing.status in (JobStatus.SUCCESSFUL, JobStatus.EXCEPTION):
+                    continue
+            result[job_id_str] = JobBatchStatus(
                 status=JobStatus(row["status"]),
                 stage=JobStage(row["stage"]) if row["stage"] else None,
                 percent=row["percent"],
