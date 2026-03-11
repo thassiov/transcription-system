@@ -12,6 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Copy full project for installation
 COPY pyproject.toml .
 COPY broker/ broker/
+COPY shared/ shared/
 
 # Copy entrypoint
 COPY tests/e2e/entrypoint-broker.sh /entrypoint.sh
