@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -28,7 +28,7 @@ class MockAudioInfo:
 class MockProcessedFile:
     """Mock ProcessedFile for testing."""
 
-    file_id: uuid4 | None = None  # type: ignore[type-arg]
+    file_id: UUID | None = None
     original_name: str = "test.wav"
     original_size: int = 1024
     checksum: str = "abc123"
