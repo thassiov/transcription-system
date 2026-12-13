@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from bisect import bisect_left, bisect_right
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
@@ -452,9 +453,61 @@ class SpeachesClient:
             self._client = None
 
 
+# A word whose timestamps fall in a gap between diarization segments, or just outside the first or
+# last one, still belongs to the nearest speaker if the gap is this small. The two models disagree
+# about boundaries by a fraction of a second, and pauses sit between segments of one speaker.
+DEFAULT_MAX_SPEAKER_GAP_SECONDS = 1.0
+
+
+def _assign_speakers(
+    words: list[dict[str, Any]],
+    speaker_segments: list[dict[str, Any]],
+    max_gap: float,
+) -> None:
+    """Set word["speaker"] on every word.
+
+    A word inside one or more segments takes the speaker whose segment overlaps the word most.
+    A word outside all segments takes the nearest speaker if it is within max_gap seconds, and
+    UNKNOWN otherwise. Segments need not be sorted or disjoint.
+    """
+    ordered = sorted(
+        (
+            (seg["start"], seg["end"], seg["speaker"], index)
+            for index, seg in enumerate(speaker_segments)
+        ),
+    )
+    starts = [seg[0] for seg in ordered]
+    longest = max((end - start for start, end, _, _ in ordered), default=0.0)
+
+    for word in words:
+        word_start = word.get("start", 0)
+        word_end = word.get("end", 0)
+        mid = (word_start + word_end) / 2
+
+        # Only segments that start no later than mid + max_gap, and not before mid - max_gap - longest,
+        # can be close enough.
+        high = bisect_right(starts, mid + max_gap)
+        low = bisect_left(starts, mid - max_gap - longest)
+
+        best: tuple[float, float, int, str] | None = (
+            None  # (distance, -overlap, original index, speaker)
+        )
+        for start, end, speaker, index in ordered[low:high]:
+            distance = max(start - mid, 0.0, mid - end)
+            if distance > max_gap:
+                continue
+            overlap = max(0.0, min(end, word_end) - max(start, word_start))
+            candidate = (distance, -overlap, index, speaker)
+            if best is None or candidate < best:
+                best = candidate
+
+        word["speaker"] = best[3] if best else "UNKNOWN"
+
+
 def merge_transcript_with_speakers(
     transcript: dict[str, Any],
     speaker_segments: list[dict[str, Any]],
+    max_gap: float = DEFAULT_MAX_SPEAKER_GAP_SECONDS,
 ) -> dict[str, Any]:
     """Merge transcription with speaker diarization.
 
@@ -464,6 +517,8 @@ def merge_transcript_with_speakers(
     Args:
         transcript: Transcription result with words
         speaker_segments: Speaker segments from diarization
+        max_gap: Seconds a word may lie outside every segment and still take the
+            nearest speaker. 0 keeps only words inside a segment.
 
     Returns:
         Merged transcript with speaker labels
@@ -473,17 +528,7 @@ def merge_transcript_with_speakers(
     if not words or not speaker_segments:
         return transcript
 
-    # Assign speaker to each word
-    for word in words:
-        word_mid = (word.get("start", 0) + word.get("end", 0)) / 2
-
-        speaker = "UNKNOWN"
-        for seg in speaker_segments:
-            if seg["start"] <= word_mid <= seg["end"]:
-                speaker = seg["speaker"]
-                break
-
-        word["speaker"] = speaker
+    _assign_speakers(words, speaker_segments, max_gap)
 
     # Group words into segments by speaker
     segments: list[dict[str, Any]] = []

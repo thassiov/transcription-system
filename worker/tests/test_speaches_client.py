@@ -404,9 +404,7 @@ class TestSpeachesClientDiarizeStreaming:
 
             # Call the public diarize() method with a progress callback
             # This triggers streaming mode internally
-            result = await client.diarize(
-                audio_file, progress_callback=progress_callback
-            )
+            result = await client.diarize(audio_file, progress_callback=progress_callback)
 
             # Check progress was called for each phase event
             assert len(progress_calls) == 4
@@ -536,6 +534,82 @@ class TestMergeTranscriptWithSpeakers:
 
         assert result["words"][0]["speaker"] == "SPEAKER_00"
         assert result["words"][1]["speaker"] == "UNKNOWN"
+
+    @staticmethod
+    def _merge(
+        words: list[tuple[str, float, float]], segs: list[tuple[float, float, str]], **kw: float
+    ) -> dict:
+        transcript = {
+            "text": " ".join(w[0] for w in words),
+            "language": "en",
+            "duration": 30.0,
+            "words": [{"word": w, "start": a, "end": b} for w, a, b in words],
+        }
+        speaker_segments = [{"start": a, "end": b, "speaker": sp} for a, b, sp in segs]
+        return merge_transcript_with_speakers(transcript, speaker_segments, **kw)
+
+    def test_word_in_a_small_gap_between_segments_of_one_speaker_joins_that_speaker(self) -> None:
+        """A pause between two segments of the same speaker must not split their sentence."""
+        result = self._merge(
+            [("we", 0.2, 0.5), ("destroy", 1.1, 1.2), ("that", 1.5, 1.8)],
+            [(0.0, 1.0, "SPEAKER_02"), (1.3, 2.0, "SPEAKER_02")],
+        )
+
+        assert [w["speaker"] for w in result["words"]] == ["SPEAKER_02"] * 3
+        assert len(result["segments"]) == 1
+        assert result["segments"][0]["text"] == "we destroy that"
+        assert result["speakers"] == ["SPEAKER_02"]
+
+    def test_word_in_a_gap_between_two_speakers_goes_to_the_nearer_one(self) -> None:
+        segs = [(0.0, 1.0, "SPEAKER_00"), (1.6, 3.0, "SPEAKER_01")]
+
+        near_first = self._merge([("a", 1.05, 1.15)], segs)
+        near_second = self._merge([("b", 1.45, 1.55)], segs)
+
+        assert near_first["words"][0]["speaker"] == "SPEAKER_00"
+        assert near_second["words"][0]["speaker"] == "SPEAKER_01"
+
+    def test_word_just_outside_the_first_and_last_segments_joins_them(self) -> None:
+        segs = [(1.0, 2.0, "SPEAKER_00"), (3.0, 4.0, "SPEAKER_01")]
+
+        result = self._merge([("before", 0.6, 0.8), ("after", 4.2, 4.4)], segs)
+
+        assert result["words"][0]["speaker"] == "SPEAKER_00"
+        assert result["words"][1]["speaker"] == "SPEAKER_01"
+
+    def test_word_far_from_any_segment_stays_unknown(self) -> None:
+        result = self._merge([("far", 8.0, 8.5)], [(0.0, 1.0, "SPEAKER_00")])
+
+        assert result["words"][0]["speaker"] == "UNKNOWN"
+
+    def test_max_gap_zero_keeps_the_strict_behaviour(self) -> None:
+        result = self._merge([("gap", 1.1, 1.2)], [(0.0, 1.0, "SPEAKER_00")], max_gap=0.0)
+
+        assert result["words"][0]["speaker"] == "UNKNOWN"
+
+    def test_overlapping_segments_pick_the_speaker_who_overlaps_the_word_most(self) -> None:
+        segs = [(0.0, 2.0, "SPEAKER_00"), (1.2, 4.0, "SPEAKER_01")]
+
+        # The word spans 1.6 to 2.4, so it overlaps SPEAKER_01 for the whole word and SPEAKER_00 for 0.4 s.
+        result = self._merge([("both", 1.6, 2.4)], segs)
+
+        assert result["words"][0]["speaker"] == "SPEAKER_01"
+
+    def test_stray_words_do_not_split_a_turn_into_many_lines(self) -> None:
+        """The case seen in a real meeting: single UNKNOWN words between one speaker's segments."""
+        words = [
+            ("that", 0.1, 0.4),
+            ("we", 1.05, 1.2),
+            ("destroy", 1.4, 1.8),
+            ("that", 2.5, 2.8),
+            ("letter", 3.05, 3.4),
+        ]
+        segs = [(0.0, 1.0, "SPEAKER_02"), (1.3, 2.4, "SPEAKER_02"), (2.6, 3.0, "SPEAKER_02")]
+
+        result = self._merge(words, segs)
+
+        assert len(result["segments"]) == 1
+        assert "UNKNOWN" not in result["speakers"]
 
     def test_consecutive_same_speaker_merged(self) -> None:
         """Test that consecutive words from same speaker are merged into one segment."""
