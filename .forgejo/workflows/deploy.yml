@@ -1,0 +1,78 @@
+name: build and deploy the broker
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Image tag to deploy (a commit hash). Empty builds the current commit."
+        required: false
+
+env:
+  REGISTRY: docker-registry.grid.local:5000
+  IMAGE: docker-registry.grid.local:5000/echo/broker
+  LIB_REF: v3
+  SVC: deploy/pipeline
+
+jobs:
+  build:
+    runs-on: host
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: A requested tag must exist in the registry, before anything is destroyed
+        if: ${{ inputs.version != '' }}
+        run: |
+          curl -fsS --cacert "/etc/docker/certs.d/$REGISTRY/ca.crt" \
+            -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+            -o /dev/null "https://$REGISTRY/v2/echo/broker/manifests/${{ inputs.version }}"
+      - id: tag
+        run: |
+          v="${{ inputs.version }}"
+          if [ -n "$v" ]; then echo "tag=$v" >> "$GITHUB_OUTPUT"; echo "deploy existing tag $v"; else echo "tag=$(git rev-parse --short=8 HEAD)" >> "$GITHUB_OUTPUT"; fi
+      - name: Build and push
+        if: ${{ inputs.version == '' }}
+        run: |
+          tag=$(git rev-parse --short=8 HEAD)
+          docker build -f deploy/docker/Dockerfile.broker -t "$IMAGE:$tag" .
+          docker push "$IMAGE:$tag"
+
+  deploy:
+    needs: build
+    runs-on: host
+    env:
+      TF_VAR_image_tag: ${{ needs.build.outputs.tag }}
+      TF_VAR_pve_password: ${{ secrets.PVE_PASSWORD }}
+      PG_CONN_STR: ${{ secrets.PG_CONN_STR }}
+      OPNSENSE_API_KEY: ${{ secrets.OPNSENSE_API_KEY }}
+      OPNSENSE_API_SECRET: ${{ secrets.OPNSENSE_API_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Keys
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/keys"
+          printf '%s\n' "${{ secrets.HOMELAB_SSH_KEY }}" > "$RUNNER_TEMP/keys/homelab"
+          printf '%s\n' "${{ secrets.MARSHAL_SSH_KEY }}" > "$RUNNER_TEMP/keys/marshal"
+          echo "TF_VAR_ssh_private_key_path=$RUNNER_TEMP/keys/homelab" >> "$GITHUB_ENV"
+          echo "MARSHAL_KEY_FILE=$RUNNER_TEMP/keys/marshal" >> "$GITHUB_ENV"
+          echo "ANSIBLE_HOST_KEY_CHECKING=False" >> "$GITHUB_ENV"
+      - name: Deploy library
+        run: git clone -q --depth 1 --branch "$LIB_REF" https://git.grid.local:3000/thassiov/grid-deploy-lib.git $SVC/.lib
+      - name: Prepare
+        run: ansible-playbook -i $SVC/ansible/inventory.yml $SVC/.lib/ansible/prepare.yml -e @$SVC/service.yml
+      - name: Terraform
+        working-directory: deploy/pipeline/terraform
+        run: |
+          terraform init -input=false
+          terraform apply -input=false -auto-approve
+      - name: Configure
+        run: ansible-playbook -i $SVC/ansible/inventory.yml $SVC/.lib/ansible/configure.yml -e @$SVC/service.yml
+      - name: Check that the broker is healthy
+        run: |
+          sleep 15
+          curl -fsS http://10.0.0.66:8080/health
+      - name: Remove keys
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/keys"

@@ -1,0 +1,28 @@
+# Echo broker, deployed as an OCI container through Forgejo Actions. Terraform and Ansible both read this file.
+# Reserved for the broker: CT 119 and 10.0.0.66 on pve-personal.
+name: echo
+ctid: 119
+pve_host: pve-personal
+pve_node: personal
+pve_ip: 10.0.0.12
+ip: 10.0.0.66
+mac: "BC:24:11:00:00:66"
+dns_aliases:
+  - broker.echo.grid.local   # the worker's default configuration uses this name
+image: docker-registry.grid.local:5000/echo/broker
+os_type: debian
+cores: 1
+cpu_units: 1024
+memory_mb: 512
+swap_mb: 0
+disk_gb: 4
+datastore: storage-ssd-sdb4
+data_owner: "100000:100000"
+mounts:
+  # Uploaded audio and extracted files. The container user "echo" is uid 999, which is 100999 on the host.
+  - {host: /mnt/pve/storage-ssd-sdb4/srv/echo/storage, path: /data/storage, mode: "0755", owner: "100999:100999"}
+  # The database URL, as the file echo_database_url. Placed by hand with secrets.yml, never by the pipeline.
+  - {host: /mnt/pve/storage-ssd-sdb4/srv/echo/secrets, path: /secrets, mode: "0750", owner: "100000:100999"}
+env:
+  ECHO_STORAGE_DIR: /data/storage
+  ECHO_STORAGE_QUOTA_GB: "100"
