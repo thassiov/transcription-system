@@ -1,48 +1,123 @@
-name: build and deploy the broker
+name: echo ci
+# Every push to main tests the code, builds the images that changed, and deploys them:
+#   broker  -> container 119 on pve-personal (Terraform and Ansible, runner VM)
+#   worker  -> Docker on windows-pc (the windows-gpu runner, which sits next to the GPU)
+# A manual run with no inputs builds and deploys both at the head. "version" deploys an existing broker image tag and
+# "worker_version" an existing worker image tag; each rolls back that one part only and skips the tests.
 on:
   push:
     branches: [main]
   workflow_dispatch:
     inputs:
       version:
-        description: "Image tag to deploy (a commit hash). Empty builds the current commit."
+        description: "Broker image tag to deploy (a commit hash). Roll back the broker only."
         required: false
+      worker_version:
+        description: "Worker image tag to deploy (a commit hash). Roll back the worker only."
+        required: false
+
+concurrency:
+  group: echo-deploy
+  cancel-in-progress: false
 
 env:
   REGISTRY: docker-registry.grid.local:5000
-  IMAGE: docker-registry.grid.local:5000/echo/broker
+  BROKER_IMAGE: docker-registry.grid.local:5000/echo/broker
+  WORKER_IMAGE: docker-registry.grid.local:5000/echo/worker
   LIB_REF: v3
   SVC: deploy/pipeline
 
 jobs:
-  build:
+  changes:
     runs-on: host
     outputs:
-      tag: ${{ steps.tag.outputs.tag }}
+      broker: ${{ steps.what.outputs.broker }}
+      worker: ${{ steps.what.outputs.worker }}
+      rollback: ${{ steps.what.outputs.rollback }}
+      broker_tag: ${{ steps.what.outputs.broker_tag }}
+      worker_tag: ${{ steps.what.outputs.worker_tag }}
     steps:
       - uses: actions/checkout@v4
-      - name: A requested tag must exist in the registry, before anything is destroyed
-        if: ${{ inputs.version != '' }}
+        with:
+          fetch-depth: 0
+      - id: what
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          BROKER_VERSION: ${{ inputs.version }}
+          WORKER_VERSION: ${{ inputs.worker_version }}
         run: |
-          curl -fsS --cacert "/etc/docker/certs.d/$REGISTRY/ca.crt" \
-            -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
-            -o /dev/null "https://$REGISTRY/v2/echo/broker/manifests/${{ inputs.version }}"
-      - id: tag
-        run: |
-          v="${{ inputs.version }}"
-          if [ -n "$v" ]; then echo "tag=$v" >> "$GITHUB_OUTPUT"; echo "deploy existing tag $v"; else echo "tag=$(git rev-parse --short=8 HEAD)" >> "$GITHUB_OUTPUT"; fi
-      - name: Build and push
-        if: ${{ inputs.version == '' }}
-        run: |
-          tag=$(git rev-parse --short=8 HEAD)
-          docker build -f deploy/docker/Dockerfile.broker -t "$IMAGE:$tag" .
-          docker push "$IMAGE:$tag"
+          head=$(git rev-parse --short=8 HEAD)
+          broker=false; worker=false; rollback=false
+          exists() { curl -fsS --cacert "/etc/docker/certs.d/$REGISTRY/ca.crt" \
+            -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.index.v1+json' \
+            -o /dev/null "https://$REGISTRY/v2/$1/manifests/$2"; }
+          broker_tag=$head; worker_tag=$head
+          if [ "$EVENT" = workflow_dispatch ]; then
+            if [ -n "$BROKER_VERSION" ] || [ -n "$WORKER_VERSION" ]; then
+              rollback=true
+              if [ -n "$BROKER_VERSION" ]; then exists echo/broker "$BROKER_VERSION"; broker=true; broker_tag=$BROKER_VERSION; fi
+              if [ -n "$WORKER_VERSION" ]; then exists echo/worker "$WORKER_VERSION"; worker=true; worker_tag=$WORKER_VERSION; fi
+            else
+              broker=true; worker=true
+            fi
+          else
+            if [ -z "$BEFORE" ] || [ "$BEFORE" = 0000000000000000000000000000000000000000 ] || ! git cat-file -e "$BEFORE" 2>/dev/null; then
+              files=$(git ls-files)
+            else
+              files=$(git diff --name-only "$BEFORE" HEAD)
+            fi
+            echo "$files" | grep -Eq '^(broker/|shared/|deploy/docker/Dockerfile\.broker|deploy/pipeline/|pyproject\.toml)' && broker=true
+            echo "$files" | grep -Eq '^(worker/|shared/|deploy/docker/Dockerfile\.worker|deploy/docker/docker-compose|pyproject\.toml)' && worker=true
+          fi
+          echo "broker=$broker worker=$worker rollback=$rollback broker_tag=$broker_tag worker_tag=$worker_tag"
+          { echo "broker=$broker"; echo "worker=$worker"; echo "rollback=$rollback"; echo "broker_tag=$broker_tag"; echo "worker_tag=$worker_tag"; } >> "$GITHUB_OUTPUT"
 
-  deploy:
-    needs: build
+  test:
+    needs: changes
+    if: ${{ needs.changes.outputs.rollback == 'false' && (needs.changes.outputs.broker == 'true' || needs.changes.outputs.worker == 'true') }}
+    runs-on: host
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unit tests on Python 3.11, the version the images use
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /tmp python:3.11-slim bash -c '
+            set -e
+            apt-get update -qq && apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null
+            cp -r /src /work && cd /work
+            pip install -q -e ".[broker,worker,dev]"
+            python -m pytest -q -p no:cacheprovider -o addopts="--tb=short --strict-markers --ignore=tests/e2e" broker/tests worker/tests client/tests'
+
+  build-broker:
+    needs: [changes, test]
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.broker == 'true' && needs.changes.outputs.rollback == 'false' }}
+    runs-on: host
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and push the broker image
+        run: |
+          tag="${{ needs.changes.outputs.broker_tag }}"
+          docker build -f deploy/docker/Dockerfile.broker -t "$BROKER_IMAGE:$tag" .
+          docker push "$BROKER_IMAGE:$tag"
+
+  build-worker:
+    needs: [changes, test]
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.worker == 'true' && needs.changes.outputs.rollback == 'false' }}
+    runs-on: host
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and push the worker image
+        run: |
+          tag="${{ needs.changes.outputs.worker_tag }}"
+          docker build -f deploy/docker/Dockerfile.worker -t "$WORKER_IMAGE:$tag" .
+          docker push "$WORKER_IMAGE:$tag"
+
+  deploy-broker:
+    needs: [changes, build-broker]
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.broker == 'true' }}
     runs-on: host
     env:
-      TF_VAR_image_tag: ${{ needs.build.outputs.tag }}
+      TF_VAR_image_tag: ${{ needs.changes.outputs.broker_tag }}
       TF_VAR_pve_password: ${{ secrets.PVE_PASSWORD }}
       PG_CONN_STR: ${{ secrets.PG_CONN_STR }}
       OPNSENSE_API_KEY: ${{ secrets.OPNSENSE_API_KEY }}
@@ -71,8 +146,39 @@ jobs:
         run: ansible-playbook -i $SVC/ansible/inventory.yml $SVC/.lib/ansible/configure.yml -e @$SVC/service.yml
       - name: Check that the broker is healthy
         run: |
-          sleep 15
-          curl -fsS http://10.0.0.66:8080/health
+          for i in $(seq 1 12); do curl -fsS http://10.0.0.66:8080/health && exit 0; sleep 5; done; exit 1
       - name: Remove keys
         if: always()
         run: rm -rf "$RUNNER_TEMP/keys"
+
+  deploy-worker:
+    needs: [changes, build-worker]
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.worker == 'true' }}
+    runs-on: windows-gpu
+    env:
+      ECHO_WORKER_TAG: ${{ needs.changes.outputs.worker_tag }}
+      STACK: /var/lib/forgejo-runner/echo
+    steps:
+      - uses: actions/checkout@v4
+      - name: Put the stack files where the containers will find them
+        run: |
+          # The checkout is temporary; the compose file and the patches that Speaches mounts must stay in place.
+          install -m 644 deploy/docker/docker-compose.worker.yml "$STACK/docker-compose.worker.yml"
+          install -m 644 deploy/docker/docker-compose.windows-pc.yml "$STACK/docker-compose.windows-pc.yml"
+          mkdir -p "$STACK/patches" && cp -f worker/patches/* "$STACK/patches/"
+          test -f "$STACK/worker.env" || { echo "missing $STACK/worker.env (ECHO_DB_PASSWORD, placed by hand)"; exit 1; }
+      - name: Pull the worker image and start the stack
+        working-directory: /var/lib/forgejo-runner/echo
+        run: |
+          docker pull "$WORKER_IMAGE:$ECHO_WORKER_TAG"
+          docker compose -f docker-compose.worker.yml -f docker-compose.windows-pc.yml --env-file worker.env up -d
+      - name: Check that the worker is healthy and running this tag
+        run: |
+          for i in $(seq 1 36); do
+            s=$(docker inspect echo-worker --format '{{.State.Health.Status}}' 2>/dev/null || true)
+            img=$(docker inspect echo-worker --format '{{.Config.Image}}' 2>/dev/null || true)
+            [ "$s" = healthy ] && [ "$img" = "$WORKER_IMAGE:$ECHO_WORKER_TAG" ] && { echo "worker healthy on $img"; exit 0; }
+            sleep 5
+          done
+          docker logs --tail 30 echo-worker || true
+          exit 1

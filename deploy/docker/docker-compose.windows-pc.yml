@@ -1,0 +1,9 @@
+# Parts of the worker stack that belong to windows-pc only. Used with docker-compose.worker.yml by the deploy job:
+#   docker compose -f docker-compose.worker.yml -f docker-compose.windows-pc.yml --env-file worker.env up -d
+name: echo-prod
+
+volumes:
+  # The Speaches model cache that already exists on this machine (Whisper small, speaker embedding and segmentation models).
+  hf_cache:
+    external: true
+    name: speaches-hf-cache
