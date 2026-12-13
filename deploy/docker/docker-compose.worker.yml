@@ -23,6 +23,7 @@
 #
 # Environment variables (in .env or exported):
 #   ECHO_DB_PASSWORD - Echo database password (from 1Password)
+#   ECHO_WORKER_TAG  - Image tag, a commit hash (default: latest, which is not reliable in the registry)
 
 services:
   # -------------------------------------------------------------------------
@@ -32,7 +33,7 @@ services:
   # Speaches for transcription/diarization, uploads results to broker.
   # -------------------------------------------------------------------------
   echo-worker:
-    image: docker-registry.grid.local:5000/echo/worker:latest
+    image: docker-registry.grid.local:5000/echo/worker:${ECHO_WORKER_TAG:-latest}
     container_name: echo-worker
     dns:
       - 10.0.0.1
