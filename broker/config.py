@@ -1,5 +1,6 @@
 """Broker configuration using pydantic-settings."""
 
+import os
 from pathlib import Path
 from typing import Literal
 
@@ -7,17 +8,32 @@ from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+def _secrets_dir() -> str | None:
+    """Directory that holds secret settings, one file per setting, or None if absent.
+
+    A file named like the environment variable in lower case, for example
+    ``echo_database_url``, supplies that setting. The container mounts ``/secrets``;
+    ECHO_SECRETS_DIR points somewhere else. An absent directory is not an error.
+    """
+    path = os.environ.get("ECHO_SECRETS_DIR", "/secrets")
+    return path if Path(path).is_dir() else None
+
+
 class Settings(BaseSettings):
     """Broker configuration.
 
     All settings can be overridden via environment variables with ECHO_ prefix.
     Example: ECHO_DATABASE_URL=postgresql://...
+
+    Secrets such as the database URL can instead be files in the secrets directory
+    (see ``_secrets_dir``). An environment variable wins over a file.
     """
 
     model_config = SettingsConfigDict(
         env_prefix="ECHO_",
         env_file=".env",
         env_file_encoding="utf-8",
+        secrets_dir=_secrets_dir(),
         case_sensitive=False,
     )
 

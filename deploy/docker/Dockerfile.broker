@@ -1,0 +1,74 @@
+# Echo Broker - Production Dockerfile
+#
+# FastAPI-based transcription job broker API.
+# Accepts file uploads, extracts audio via ffmpeg, enqueues transcription
+# jobs via PGQueuer into PostgreSQL, and serves results.
+#
+# Build:
+#   docker build -t docker-registry.grid.local:5000/echo/broker:main \
+#     -f deploy/docker/Dockerfile.broker .
+#
+# Run (the database URL, with its password, is a file in /secrets, not an
+# environment variable; see broker/config.py):
+#   mkdir -p secrets && echo 'postgresql://echo:PASSWORD@postgres.grid.local:5432/echo' > secrets/echo_database_url
+#   docker run -p 8080:8080 -v "$PWD/secrets:/secrets:ro" \
+#     docker-registry.grid.local:5000/echo/broker:main
+
+# ---------- build stage ----------
+FROM python:3.11-slim AS build
+
+# The package is installed in editable mode from /app, as the worker image does, because
+# the broker imports "shared", which the wheel in pyproject.toml does not contain. The
+# production stage copies /app to the same path, so the editable install keeps working.
+WORKDIR /app
+
+# Install build dependencies for asyncpg (needs PostgreSQL client libs)
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends gcc libpq-dev && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY pyproject.toml README.md ./
+COPY broker/ broker/
+COPY shared/ shared/
+
+RUN python -m venv /opt/venv && \
+    /opt/venv/bin/pip install --no-cache-dir -U pip && \
+    /opt/venv/bin/pip install --no-cache-dir -e ".[broker]"
+
+# ---------- production stage ----------
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# Install runtime dependencies:
+#   - ffmpeg/ffprobe: audio extraction from uploaded video files
+#   - libpq5: PostgreSQL client library (asyncpg runtime dependency)
+#   - curl: health check probes
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ffmpeg libpq5 curl && \
+    rm -rf /var/lib/apt/lists/*
+
+# Copy the virtual environment and the sources it points to from the build stage
+COPY --from=build /opt/venv /opt/venv
+COPY --from=build /app /app
+ENV PATH="/opt/venv/bin:$PATH"
+
+# Create non-root user for security
+RUN useradd --system --create-home --shell /bin/false echo
+
+# Create data directories
+RUN mkdir -p /data/storage && chown echo:echo /data/storage
+
+USER echo
+
+# Default environment (overridden at runtime via LXC env vars; secrets come from /secrets)
+ENV ECHO_HOST=0.0.0.0 \
+    ECHO_PORT=8080 \
+    ECHO_STORAGE_DIR=/data/storage
+
+EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD curl -f http://localhost:8080/health || exit 1
+
+ENTRYPOINT ["echo-broker"]

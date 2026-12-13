@@ -1,6 +1,11 @@
 """Tests for configuration module."""
 
+import os
+import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 from broker.config import Settings
 
@@ -56,3 +61,52 @@ class TestSettings:
         finally:
             del os.environ["ECHO_PORT"]
             del os.environ["ECHO_DEBUG"]
+
+    def test_database_url_read_from_secrets_dir(self, tmp_path: Path) -> None:
+        """A secrets file named after the setting supplies the database URL, so the
+        password never has to be an environment variable."""
+        url = "postgresql://echo:s3cret@postgres.grid.local:5432/echo"
+        (tmp_path / "echo_database_url").write_text(url + "\n")
+
+        settings = Settings(_secrets_dir=tmp_path)
+
+        assert settings.database_url == url
+
+    def test_environment_beats_secrets_dir(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An explicit environment variable overrides the secrets file."""
+        (tmp_path / "echo_database_url").write_text("postgresql://from-file/echo")
+        monkeypatch.setenv("ECHO_DATABASE_URL", "postgresql://from-env/echo")
+
+        settings = Settings(_secrets_dir=tmp_path)
+
+        assert settings.database_url == "postgresql://from-env/echo"
+
+    def test_missing_secrets_dir_keeps_the_default(self, tmp_path: Path) -> None:
+        """No secrets directory is not an error: the default URL applies."""
+        settings = Settings(_secrets_dir=tmp_path / "does-not-exist")
+
+        assert settings.database_url == Settings().database_url
+
+    def test_default_settings_find_the_secrets_dir(self, tmp_path: Path) -> None:
+        """Settings() with no arguments reads the directory named by ECHO_SECRETS_DIR
+        (default /secrets). This is how the container gets its database password."""
+        (tmp_path / "echo_database_url").write_text("postgresql://echo:s3cret@db/echo\n")
+        env = {**os.environ, "ECHO_SECRETS_DIR": str(tmp_path)}
+        env.pop("ECHO_DATABASE_URL", None)
+
+        out = subprocess.run(  # noqa: S603
+            [
+                sys.executable,
+                "-c",
+                "from broker.config import Settings; print(Settings().database_url)",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+        assert out.stdout.strip() == "postgresql://echo:s3cret@db/echo"
+        assert "does not exist" not in out.stderr
