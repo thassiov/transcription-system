@@ -160,6 +160,16 @@ jobs:
       STACK: /var/lib/forgejo-runner/echo
     steps:
       - uses: actions/checkout@v4
+      - name: Refuse to deploy into Docker Desktop's engine
+        run: |
+          # Docker Desktop's WSL integration replaces /var/run/docker.sock whenever Desktop starts. The worker belongs to the engine installed
+          # in this distribution, so a deploy that reaches Desktop's engine would start a second copy of the stack in the wrong place.
+          os=$(docker info --format '{{.OperatingSystem}}' 2>/dev/null || true)
+          case "$os" in
+            *"Docker Desktop"*)
+              echo "docker here is Docker Desktop's engine, not the one the worker runs on. Fix the socket (see the windows-pc notes) and run this again."
+              exit 1;;
+          esac
       - name: Put the stack files where the containers will find them
         run: |
           # The checkout is temporary; the compose file and the patches that Speaches mounts must stay in place.
