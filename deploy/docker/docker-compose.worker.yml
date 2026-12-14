@@ -91,8 +91,10 @@ services:
               capabilities: [gpu]
     restart: unless-stopped
     healthcheck:
-      # Check both: ready file exists (models downloaded, patches applied) AND server responds
-      test: ["CMD-SHELL", "test -f /tmp/speaches-ready && curl -sf http://localhost:8000/health"]
+      # Check all three: ready file exists (models downloaded, patches applied), the server responds, and the GPU is usable
+      # The GPU must be usable too. On 2026-12-14 the GPU became unreachable inside a running container ("GPU access blocked by the
+      # operating system") while /health kept answering, so jobs stalled at "Transcribing 0%" with nothing reporting it.
+      test: ["CMD-SHELL", "test -f /tmp/speaches-ready && curl -sf http://localhost:8000/health && nvidia-smi -L > /dev/null"]
       interval: 15s
       timeout: 10s
       retries: 3
