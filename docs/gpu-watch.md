@@ -57,6 +57,31 @@ The state is the pair of results, for example `local=ok target=fail`. The watche
    itself stopped.
 3. When the target probe has failed `FAILS` times in a row (3, so about 30 seconds), it restarts Speaches with `docker restart speaches`.
 
+### 2.0 The model load probe
+
+The two probes above cannot see every fault. On 2026-12-18 Speaches hung while loading the Whisper model: its log stopped at `Loading model Systran/faster-
+whisper-small`, nothing used the CPU, the
+GPU or the network for more than ten minutes, and the job stayed in `picked`. `nvidia-smi` worked and so did a CUDA test, so both probes reported a healthy
+GPU. The third probe looks for this fault.
+
+Every `WORK_INTERVAL` seconds (600) the watcher asks Speaches to load the Whisper model, with `POST /api/ps/Systran/faster-whisper-small` through `docker exec
+speaches curl`. This is the step that
+hung. A working Speaches answers `201` in about two seconds (measured: 1.7 s). It answers `409` if the model is already loaded, which also counts as working.
+
+- No answer within `WORK_TIMEOUT` seconds (60), or an error status, counts as a failure. The watcher waits `WORK_RETRY_DELAY` seconds (5) and tries once more.
+  Two failures in a row mean a hang, and
+  the watcher restarts Speaches through the same limits as in section 2.1 (the restarts count together).
+- The probe is skipped, and logged as skipped with the reason, in three cases: the model is already loaded (a job is using it, or one did in the last five
+  minutes); the GPU is busy (load of
+  `BUSY_UTIL` percent or more, or `BUSY_MEM` MiB or more of video memory used), because loading the model needs about 0.6 GB and a job in its speaker
+  identification stage already holds 3.8 of the 4 GB;
+  and Speaches is not up yet (the target state is `starting` or `down`).
+- After a successful probe the model stays loaded until Speaches unloads it, five minutes after its last use. The probe therefore wakes the GPU from its idle
+  state for a moment every ten minutes.
+  If you are testing the idea that the GPU is lost while it idles in power state P8, set `WORK_PROBE=0`, or a longer `WORK_INTERVAL`, so the probe does not
+  change what you are studying.
+- The worst case from a hang to the restart is `WORK_INTERVAL` plus about two minutes.
+
 ### 2.1 Limits on restarting
 
 A broken GPU must not cause a restart loop that interrupts jobs forever.
@@ -105,6 +130,13 @@ All settings are environment variables with the production values as defaults. C
 | `MAX_HEALS`    | `3`                               | Restarts allowed in one `HEAL_WINDOW`                                            |
 | `HEAL_WINDOW`  | `3600`                            | Seconds, the window for `MAX_HEALS`                                              |
 | `HEARTBEAT`    | `300`                             | Seconds between heartbeat lines                                                  |
+| `WORK_PROBE`   | `1`                               | `1` runs the model load probe, `0` turns it off                                  |
+| `WORK_INTERVAL` | `600`                            | Seconds between model load probes                                                |
+| `WORK_TIMEOUT` | `60`                              | Seconds to wait for the model to load                                            |
+| `WORK_RETRY_DELAY` | `5`                           | Seconds before the second try after a failed probe                               |
+| `WORK_MODEL`   | `Systran/faster-whisper-small`    | The model the probe loads                                                        |
+| `BUSY_UTIL`    | `10`                              | GPU load in percent from which the probe is skipped                              |
+| `BUSY_MEM`     | `1500`                            | Video memory in MiB from which the probe is skipped                              |
 | `MIN_UPTIME`   | `120`                             | Seconds the target must have been up before it is probed                         |
 | `LOKI_URL`     | empty (set in the compose file to `http://loki.grid.local:3100/loki/api/v1/push`) | Where log lines are also sent. Empty means stdout only |
 | `HOST_LABEL`   | `windows-pc`                      | The `host` label on the Loki stream                                              |
@@ -119,8 +151,12 @@ Each line is `<time in UTC> level=<level> <message>`. The same text goes to the 
 | -------------------------- | ------- | --------------------------------------------------------------------------------------------- |
 | `gpu-watch started`        | info    | When the container starts, with the settings and the GPU numbers                              |
 | `state <state> (was <previous>)` | info or warn | When the pair of results changes. `warn` if either probe failed                         |
-| `heartbeat <state>`        | info    | Every 5 minutes                                                                               |
+| `heartbeat <state>`        | info    | Every 5 minutes, with the number of restarts in the window and the result of the last model load probe |
 | `restarting speaches: GPU probe failed N times in a row` | warn | Just before a restart                                           |
+| `model load probe ok: model load answered 201 in 2s` | info | The probe loaded the Whisper model (or found it loaded, 409)                             |
+| `model load probe skipped: <reason>` | info | The model was loaded, or the GPU was busy (section 2.0)                                           |
+| `model load probe failed: <reason>; trying once more` | warn | The first try failed                                                                |
+| `model load probe failed twice: <reason>` | warn | Both tries failed. A restart follows, within the limits                                   |
 | `restarted speaches`       | info    | After `docker restart` returned                                                               |
 | `docker restart speaches failed` | error | When the restart command itself failed                                                   |
 | `not restarting speaches: already restarted N times in the last 3600s` | error | When the limit in section 2.1 is reached              |
@@ -182,7 +218,7 @@ runs it before the Python tests. To run it by hand:
 bash deploy/docker/tests/test_gpu_watch.sh
 ```
 
-What the 17 checks cover:
+What the 32 checks cover:
 
 - A healthy GPU: no restart, one state line, the GPU numbers in the log, the alive file touched.
 - A failing target: exactly one restart (the cooldown stops a second one), a `warn` state line, the restart logged.
@@ -192,8 +228,14 @@ What the 17 checks cover:
 - Only the local probe fails: no restart, but a warning.
 - Both probes fail: the target is still restarted.
 - Loki: with a URL, each line is posted with `job=gpu-watch` and the right `level`; without a URL, nothing is posted.
+- The model load probe: it asks for the load when the GPU is idle and the model is not loaded; 201 and 409 count as success; it skips when the model is
+  loaded, when the GPU load or video memory is high,
+  and when the target is starting; a hang, no answer from `/api/ps` or an error status is confirmed by a second try and then restarts Speaches once; its
+  restarts share the cap; it runs once per
+  interval; `WORK_PROBE=0` turns it off.
 
-The tests were checked by breaking the script on purpose (the failure count, the restart cap and the start-up grace period each changed in turn), and each
+The tests were checked by breaking the script on purpose (the failure count, the restart cap and the start-up grace period each changed in turn, and later the
+second try of the load probe, its skip when the GPU is busy, and its skip when the model is loaded), and each
 break made some of the
 checks fail. What the tests cannot do is make the real GPU fail: the restart on a real loss has not been seen yet (section 7).
 
@@ -208,10 +250,11 @@ checks fail. What the tests cannot do is make the real GPU fail: the restart on 
 ## 8. Limits and next steps
 
 - It has root access to the Docker engine on windows-pc (section 3).
-- It only watches Speaches. A GPU problem that does not show in `nvidia-smi -L` is not detected. Two are possible: an out of memory error during a job, and the hang of 2026-12-18.
-  On that day Speaches stopped inside `Loading model Systran/faster-whisper-small` with no CPU, GPU or network activity, while `nvidia-smi` and a CUDA test both worked. The job stayed in `picked`
-  for more than ten minutes and the watcher saw a healthy GPU. Ways to catch it: a second probe that sends a short real transcription request every few minutes and restarts Speaches when it
-  does not answer within a minute, or a check that no job has been `picked` for more than a few minutes while the GPU load is 0%. Neither exists yet. Details: `client-install.md`, section 7.
+- It watches Speaches only through `nvidia-smi` and the model load. Other faults that leave `nvidia-smi` and the load working are not detected: for example an
+  out of memory error during a job, or a
+  hang in the middle of a transcription (after the model has loaded) or in the speaker identification. A check that no job has been `picked` for more than a
+  few minutes while the GPU load is 0% would
+  cover those; it is not built.
 - It does not alert. When the webhook for Discord or Slack exists, add a Grafana alert on `{job="gpu-watch", level="error"}` and on a missing heartbeat (no
   line for 10 minutes), and one on
   jobs that stay `picked` for more than a few minutes.

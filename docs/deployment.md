@@ -328,7 +328,7 @@ lib` repository.
   worker's log has the real time.
 - `DELETE /jobs/<id>` returned 404 for a job that exists when tried on 2026-12-14. Not investigated.
 - Speaches can hang while loading the Whisper model (2026-12-18): the job stays in `picked` with no CPU, GPU or network activity until Speaches is restarted.
-  `gpu-watch` does not detect it yet. See `client-install.md`, section 7.
+  `gpu-watch` detects a hang of the model load (see `gpu-watch.md`, section 2.0) and restarts Speaches. See `client-install.md`, section 7.
 - The GPU is sometimes lost inside the running Speaches container (2026-12-14 and 2026-12-17). The cause is not known. `gpu-watch` records it and restarts
   Speaches. See `gpu-watch.md`.
 - The worker needs the PostgreSQL address and password in two places (compose file and `worker.env`), and a change of address needs a redeploy.
@@ -340,7 +340,8 @@ lib` repository.
 ## 11. Not covered by CI yet
 
 - The client (`client/`): the watch-folder program that uploads recordings. No pipeline builds or installs it. It is installed on a workstation with
-  `deploy/client/install.sh`, as a systemd user service (portus, 2026-12-17, watching `~/Desktop/echo-inbox`). See `client-install.md`. Updating it means running
+  `deploy/client/install.sh`, as a systemd user service (portus, 2026-12-17, watching `~/Desktop/echo-inbox`). See `client-install.md`. Updating it means
+  running
   the script again.
 - The Grafana dashboards in `grafana/`: imported by hand.
 - Alerts: there is no alert for a stuck job or a lost GPU yet. The GPU watch logs to Loki and restarts Speaches, but nothing sends a message. This waits for a

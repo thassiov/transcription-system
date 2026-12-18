@@ -1,7 +1,9 @@
 # Installing and running the client on a workstation
 
-Last checked: 2026-12-18. This document explains how to install the Echo client on a Linux machine so that it watches one folder, uploads every recording that appears
-there, and puts the transcript next to it. It was written from the first install, on portus, and a real run of a 28.8 minute meeting. How the client works inside
+Last checked: 2026-12-18. This document explains how to install the Echo client on a Linux machine so that it watches one folder, uploads every recording that
+appears
+there, and puts the transcript next to it. It was written from the first install, on portus, and a real run of a 28.8 minute meeting. How the client works
+inside
 (registry, extraction, broker calls) is in `remote-client.md`. How the rest of Echo is deployed is in `deployment.md`.
 
 The client is not deployed by CI. You install it on the machine where the recordings are made, with the script in `deploy/client/`.
@@ -16,7 +18,8 @@ The client is not deployed by CI. You install it on the machine where the record
 | `git`                 | The script installs the committed code of the repository at a given ref                                         |
 | Network               | The machine must reach the broker, `http://broker.echo.grid.local:8080` (the name resolves to 10.0.0.66 on the grid) |
 
-No Docker is needed. The Docker image described in `remote-client.md` still works, but it needs a running Docker daemon, and files it creates are owned by root unless you pass
+No Docker is needed. The Docker image described in `remote-client.md` still works, but it needs a running Docker daemon, and files it creates are owned by
+root unless you pass
 `--user`.
 
 ## 2. Install
@@ -48,9 +51,11 @@ What the script does, in order:
 1. Exports `client/` and `shared/audio.py` at `REF` into `INSTALL_DIR` (replacing the previous copy), and writes the commit into `INSTALL_DIR/VERSION`.
 2. Creates a Python virtual environment in `INSTALL_DIR/.venv` (once) and installs `client/requirements.txt` into it.
 3. Writes the service file `~/.config/systemd/user/echo-client.service` from `deploy/client/echo-client.service.in`, with the settings filled in.
-4. Enables and restarts the service, then waits up to 10 seconds for the log line `connected_to_broker`. It exits with an error and a hint if that does not come.
+4. Enables and restarts the service, then waits up to 10 seconds for the log line `connected_to_broker`. It exits with an error and a hint if that does not
+   come.
 
-Running it again is safe: it updates the code and the service file, restarts the service, and keeps the folder and the upload history. Do not run it while a file is being
+Running it again is safe: it updates the code and the service file, restarts the service, and keeps the folder and the upload history. Do not run it while a
+file is being
 processed, because the restart interrupts the client (see section 6).
 
 ## 3. Use it
@@ -58,10 +63,13 @@ processed, because the restart interrupts the client (see section 6).
 Put a recording in the inbox. The client scans the folder every `POLL_INTERVAL` seconds.
 
 - It looks at the files directly in the folder, not in subfolders.
-- Accepted types: `.mp4`, `.mkv`, `.webm`, `.mov`, `.avi` (video, the audio is extracted) and `.mp3`, `.wav`, `.flac`, `.m4a`, `.ogg` (audio, converted to WAV 16 kHz mono unless it already is).
-- Copy a big file in under a temporary name, then rename it when the copy is complete (`cp file inbox/.tmp && mv inbox/.tmp inbox/file.mkv`). A name that does not end in an
+- Accepted types: `.mp4`, `.mkv`, `.webm`, `.mov`, `.avi` (video, the audio is extracted) and `.mp3`, `.wav`, `.flac`, `.m4a`, `.ogg` (audio, converted to WAV
+  16 kHz mono unless it already is).
+- Copy a big file in under a temporary name, then rename it when the copy is complete (`cp file inbox/.tmp && mv inbox/.tmp inbox/file.mkv`). A name that does
+  not end in an
   accepted extension is ignored, so the client cannot pick up half a file. Dragging a file in with a file manager on the same disk is a rename and is safe.
-- A recording that is also needed elsewhere should be copied in, not moved, if `MOVE_ORIGINAL` is `true`: the client moves the original into the transcript folder.
+- A recording that is also needed elsewhere should be copied in, not moved, if `MOVE_ORIGINAL` is `true`: the client moves the original into the transcript
+  folder.
 
 ### 3.1 What happens to a file
 
@@ -113,7 +121,8 @@ systemctl --user stop echo-client            # pause it; files stay in the inbox
 
 The service starts when you log in. To start it at boot without a login, run `loginctl enable-linger $USER` once.
 
-The upload history is a SQLite database, `~/.local/share/echo/registry.db`, table `files` (columns include `local_path`, `status`, `job_id`, `file_id`, `error`). To see it:
+The upload history is a SQLite database, `~/.local/share/echo/registry.db`, table `files` (columns include `local_path`, `status`, `job_id`, `file_id`,
+`error`). To see it:
 
 ```bash
 python3 -c "import sqlite3; print(sqlite3.connect('$HOME/.local/share/echo/registry.db').execute('select id,status,job_id,error,local_path from files').fetchall())"
@@ -121,13 +130,16 @@ python3 -c "import sqlite3; print(sqlite3.connect('$HOME/.local/share/echo/regis
 
 ### 4.1 Retries, and running a file again
 
-A file whose job failed is retried by the client on its next scan (log event `retrying_failed_file`), with no action from you. A file whose extraction or upload was cut short
+A file whose job failed is retried by the client on its next scan (log event `retrying_failed_file`), with no action from you. A file whose extraction or
+upload was cut short
 (for example by a restart) is retried too. A file that finished is never sent again.
 
-Do not delete the registry row of a file that is being processed. The client forgets the job it already started, takes the file as new and uploads it again. This happened on 2026-12-18: the
+Do not delete the registry row of a file that is being processed. The client forgets the job it already started, takes the file as new and uploads it again.
+This happened on 2026-12-18: the
 recording was sent as job 12 and again as job 13, both ran on the GPU, and only job 13 was tracked by the client.
 
-To send a file again on purpose, after it finished, move it out of its transcript folder back into the inbox and delete its row (this is safe, because the client is idle for that file):
+To send a file again on purpose, after it finished, move it out of its transcript folder back into the inbox and delete its row (this is safe, because the
+client is idle for that file):
 
 ```bash
 python3 -c "import sqlite3; c=sqlite3.connect('$HOME/.local/share/echo/registry.db'); c.execute(\"delete from files where local_path like '%your-file-name%'\"); c.commit()"
@@ -135,7 +147,8 @@ python3 -c "import sqlite3; c=sqlite3.connect('$HOME/.local/share/echo/registry.
 
 ### 4.2 Update the client
 
-Pull the repository, then run `deploy/client/install.sh` again (with the same variables, if you changed them). Check `cat ~/.local/share/echo-client/VERSION` for the installed commit.
+Pull the repository, then run `deploy/client/install.sh` again (with the same variables, if you changed them). Check `cat ~/.local/share/echo-client/VERSION`
+for the installed commit.
 
 ### 4.3 Remove it
 
@@ -162,31 +175,45 @@ The Desktop of portus holds many OBS recordings. The inbox is a separate folder 
 
 ## 6. Problems and limits
 
-- Restarting the client during a job does not lose the job (the broker keeps it), but the client only learns about jobs that its registry knows. A restart between "extracting" and
+- Restarting the client during a job does not lose the job (the broker keeps it), but the client only learns about jobs that its registry knows. A restart
+  between "extracting" and
   "upload_complete" leaves a half-done row, and the client sends that file again on its next scan (section 4.1).
 - The client does not look inside subfolders.
-- In `transcript.srt` and `transcript.txt` the words of a segment are separated by two spaces (the words each carry a leading space and are joined with another). It is cosmetic; the cause is in the
+- In `transcript.srt` and `transcript.txt` the words of a segment are separated by two spaces (the words each carry a leading space and are joined with
+  another). It is cosmetic; the cause is in the
   worker's merge step.
-- The first run of a 28.8 minute meeting found 5 speakers and `UNKNOWN` for 9 of 195 segments. Whether the speaker labels are right has not been checked against the recording.
-- The broker reads a whole upload into memory (512 MB). The audio of about 4 hours of recording is around 440 MB, so a recording of many hours may fail at the upload. Split it first.
-- The progress endpoint of the broker (`/jobs/<id>/progress`) is not reliable: it returns the current time as its update time and changes between stages from one request to the next. To
+- The first run of a 28.8 minute meeting found 5 speakers and `UNKNOWN` for 9 of 195 segments. Whether the speaker labels are right has not been checked
+  against the recording.
+- The broker reads a whole upload into memory (512 MB). The audio of about 4 hours of recording is around 440 MB, so a recording of many hours may fail at the
+  upload. Split it first.
+- The progress endpoint of the broker (`/jobs/<id>/progress`) is not reliable: it returns the current time as its update time and changes between stages from
+  one request to the next. To
   see real progress, read the worker log on windows-pc (`docker logs echo-worker`).
-- When Speaches hangs (section 7), the job stays in "picked" with no progress. Nothing tells the client; it keeps waiting. Restarting Speaches ends the job with an error, the client marks the file failed, and then retries it on its next scan.
+- When Speaches hangs (section 7), the job stays in "picked" with no progress. Nothing tells the client; it keeps waiting. Restarting Speaches ends the job
+  with an error, the client marks the file failed, and then retries it on its next scan.
 - The client does not tell you when a transcript is ready. Watch the inbox, or the log.
 
 ## 7. What the first run showed
 
-Summary: the client worked first time. The run found a hang in Speaches, and a duplicate upload that I caused by editing the registry by hand. A restart of Speaches cleared the hang.
+Summary: the client worked first time. The run found a hang in Speaches, and a duplicate upload that I caused by editing the registry by hand. A restart of
+Speaches cleared the hang.
 
 The first real run (2026-12-18, job 11 and then job 12, the same recording) found a problem in the worker stack, not in the client:
 
-- Job 11: the worker sent the audio to Speaches, Speaches finished its speech detection (22 seconds) and logged `Loading model Systran/faster-whisper-small`, and then nothing happened for more than
-  ten minutes. No CPU, no GPU load, no network traffic, all threads idle. The GPU itself was fine (`nvidia-smi` worked, and a CUDA test ran in the same container and in a new one),
-  and the model files were complete. The stack stayed stuck until Speaches was restarted, which failed the job with "peer closed connection without sending complete message body".
-- Job 12 (after the restart): the client retried the failed file by itself. Transcription ran at full GPU load (100%, power state P0, about 29 W) and finished in about 2.5 minutes, then the speaker
+- Job 11: the worker sent the audio to Speaches, Speaches finished its speech detection (22 seconds) and logged `Loading model Systran/faster-whisper-small`,
+  and then nothing happened for more than
+  ten minutes. No CPU, no GPU load, no network traffic, all threads idle. The GPU itself was fine (`nvidia-smi` worked, and a CUDA test ran in the same
+  container and in a new one),
+  and the model files were complete. The stack stayed stuck until Speaches was restarted, which failed the job with "peer closed connection without sending
+  complete message body".
+- Job 12 (after the restart): the client retried the failed file by itself. Transcription ran at full GPU load (100%, power state P0, about 29 W) and finished
+  in about 2.5 minutes, then the speaker
   identification ran for about 4.6 minutes. Idle, the GPU sits in power state P8 at about 1 W; the load takes it to P0 at 26 to 30 W.
-- Job 13: the same recording again. I deleted the registry row while job 12 was in flight, so the client forgot it and uploaded the file a second time (section 4.1). The worker ran both, one after the
+- Job 13: the same recording again. I deleted the registry row while job 12 was in flight, so the client forgot it and uploaded the file a second time
+  (section 4.1). The worker ran both, one after the
   other, and the client collected job 13. The transcript folder holds job 13's result. Job 12's result stays in the broker and can be deleted.
 
-The `gpu-watch` container did not notice the hang, because it checks that `nvidia-smi` works and the hang was in the model loading. The container had been restarted about 25 minutes before job 11,
-and job 11 was the first request it received after that. Whether a restart leaves Speaches in a state where the first model load can hang is not known yet. See `gpu-watch.md`, section 8.
+The `gpu-watch` container did not notice the hang, because it checked only that `nvidia-smi` works and the hang was in the model loading. It now also asks
+Speaches to load the model every ten minutes and restarts it when that hangs (`gpu-watch.md`, section 2.0). The container had been restarted about 25 minutes
+before job 11,
+and job 11 was the first request it received after that. Whether a restart leaves Speaches in a state where the first model load can hang is not known yet.
