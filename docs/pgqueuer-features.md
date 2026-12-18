@@ -1,5 +1,7 @@
 # PGQueuer Features for Transcription System
 
+> Naming note (2026-12-18): the machine called `gaming-pc` in this document is now `windows-pc` (10.0.0.50). Echo is deployed by CI; see [deployment.md](deployment.md).
+
 This document catalogs all PGQueuer features and how they apply to our transcription system.
 
 ## Overview

@@ -1,171 +1,44 @@
-# Echo Deployment
+# Echo deployment
 
-Production deployment for Echo distributed transcription system on grid.local.
+Echo is deployed by Forgejo Actions: a push to `main` tests the code, builds the images that changed, and deploys them. Nobody runs deploy commands by hand.
+The full description (how it works, how to operate it, how to roll back, how to rebuild it) is in [docs/deployment.md](../docs/deployment.md).
+The GPU watcher has its own document: [docs/gpu-watch.md](../docs/gpu-watch.md).
 
-**Automation is managed via Terraform and Ansible in the grid.local repository.**
+This file used to describe an older design (an Ansible deploy from the grid.local repository, systemd services, the host name `gaming-pc`, and Speaches on
+port 9000).
+None of that is how Echo runs now. The old text is in the git history.
 
-## Architecture
+## What is in this folder
 
-```
-                    +------------------+
-                    |   PostgreSQL     |
-                    | postgres.grid.local |
-                    |   (10.0.0.100)   |
-                    +--------+---------+
-                             |
-              +--------------+--------------+
-              |                             |
-    +---------v---------+         +---------v---------+
-    |   Echo Broker     |         |   Echo Worker     |
-    | echo.grid.local   |         |   gaming-pc       |
-    |   (10.0.0.66)     |         |   (10.0.0.105)    |
-    |   LXC on pve-     |         |   Windows/WSL     |
-    |   personal        |         |   with GPU        |
-    +-------------------+         +---------+---------+
-                                            |
-                                  +---------v---------+
-                                  |    Speaches       |
-                                  |  (Whisper Server) |
-                                  |   localhost:9000  |
-                                  +-------------------+
-```
+| Path                                      | What it is                                                                                                       |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `pipeline/service.yml`                    | The broker's container: id, address, size, mounts, image. Terraform and Ansible both read it                     |
+| `pipeline/terraform/`                     | Terraform for the broker's container (the module comes from the `grid-deploy-lib` repository)                    |
+| `pipeline/ansible/inventory.yml`          | The Proxmox host the Ansible steps talk to                                                                       |
+| `pipeline/ansible/secrets.yml`            | Run by hand. Writes the broker's database URL into the secrets folder on pve-personal                            |
+| `docker/Dockerfile.broker`                | The broker image                                                                                                 |
+| `docker/Dockerfile.worker`                | The worker image (also used by the GPU watch container)                                                          |
+| `docker/docker-compose.worker.yml`        | The worker stack on windows-pc: `echo-worker`, `speaches`, `gpu-watch`                                           |
+| `docker/docker-compose.windows-pc.yml`    | The parts that belong to windows-pc only (project name, the existing model cache volume)                         |
+| `docker/gpu-watch.sh`                     | The GPU watcher script                                                                                           |
+| `docker/tests/test_gpu_watch.sh`          | Tests for the watcher script. They run in CI                                                                     |
+| `docker/dev/`                             | Compose files for development and testing from portus. Not used in production                                    |
 
-## Components
+The workflow is `.forgejo/workflows/deploy.yml`.
 
-| Component | Host | Port | Description |
-|-----------|------|------|-------------|
-| Broker | echo.grid.local (10.0.0.66) | 8080 | FastAPI + PGQueuer job management |
-| Worker | gaming-pc (10.0.0.105) | - | PGQueuer consumer, transcription |
-| Speaches | gaming-pc:9000 | 9000 | Whisper transcription server |
-| PostgreSQL | postgres.grid.local (10.0.0.100) | 5432 | Job queue + metadata storage |
+## The short version
 
-## Prerequisites
+| I want to                          | Do this                                                                                                          |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Deploy a change                    | Push to `main`                                                                                                   |
+| Redeploy without a change          | Run the workflow "echo ci" by hand with no inputs (Forgejo, Actions), or `grid deploy echo`                      |
+| Roll the broker back               | Run the workflow with `version=<8-character commit tag>`                                                         |
+| Roll the worker back               | Run the workflow with `worker_version=<8-character commit tag>`                                                  |
+| See whether it is up               | `curl http://echo.grid.local:8080/health`, and `docker ps` on windows-pc (section 8.1 of the deployment document) |
+| Read what the GPU was doing        | Grafana, Loki, `{job="gpu-watch"}`                                                                               |
+| Change the broker's database URL   | Run `pipeline/ansible/secrets.yml` by hand (the command is in its header), then redeploy the broker             |
+| Change the worker's password       | Edit `worker.env` in `/var/lib/forgejo-runner/echo` on windows-pc, then redeploy the worker                     |
 
-1. **PostgreSQL** - `echo` database with credentials in 1Password ("PostgreSQL - echo")
-2. **Speaches** - Running on gaming-pc at port 9000
-3. **LXC Container** - ID 119 on pve-personal (Debian 12)
-4. **SSH Keys** - `~/.ssh/marshal` for automation access
-5. **Ansible Vault** - `vault_echo_db_password` set in grid.local vault
+## Names you may meet
 
-## Deployment (via Ansible)
-
-All deployment is managed through the grid.local repository.
-
-### Full Deployment
-```bash
-cd /storage/dev/personal/grid.local/ansible
-./run-ansible.sh ansible-playbook playbooks/echo.yml
-```
-
-### Individual Components
-```bash
-cd /storage/dev/personal/grid.local/ansible
-
-# Database schema only
-./run-ansible.sh ansible-playbook playbooks/echo-database.yml
-
-# Broker only (to LXC)
-./run-ansible.sh ansible-playbook playbooks/echo-broker.yml
-
-# Worker only (to gaming-pc WSL)
-./run-ansible.sh ansible-playbook playbooks/echo-worker.yml
-```
-
-## Infrastructure (via Terraform)
-
-The LXC container is defined in Terraform:
-
-```bash
-cd /storage/dev/personal/grid.local/terraform
-
-# Plan changes
-terraform plan
-
-# Apply (creates/updates LXC)
-terraform apply
-```
-
-Key resource: `proxmox_virtual_environment_container.echo` (CT 119)
-
-## Ansible Roles
-
-| Role | Location | Description |
-|------|----------|-------------|
-| echo-database | `roles/echo-database/` | Creates database, user, applies schema |
-| echo-broker | `roles/echo-broker/` | Deploys FastAPI broker to LXC |
-| echo-worker | `roles/echo-worker/` | Deploys worker to gaming-pc WSL |
-
-## Configuration
-
-### Environment Variables
-
-**Broker** (`/opt/echo/.env`):
-```bash
-ECHO_DATABASE_URL=postgresql://echo:<password>@postgres.grid.local:5432/echo
-ECHO_STORAGE_DIR=/opt/echo/storage
-ECHO_HOST=0.0.0.0
-ECHO_PORT=8080
-```
-
-**Worker** (`/opt/echo/.env` in WSL):
-```bash
-ECHO_WORKER_DATABASE_URL=postgresql://echo:<password>@postgres.grid.local:5432/echo
-ECHO_WORKER_BROKER_URL=http://echo.grid.local:8080
-ECHO_WORKER_SPEACHES_URL=http://localhost:9000
-```
-
-## Secrets
-
-Database password is stored in 1Password:
-```bash
-python3 /storage/dev/personal/grid.local/tools/secrets/secrets.py get "PostgreSQL - echo" password
-```
-
-The password is loaded into Ansible via vault variables.
-
-## DNS
-
-The broker uses the DNS entry for `echo.grid.local` (10.0.0.66).
-
-## Systemd Services
-
-**Broker** (on echo LXC):
-- Service: `echo-broker.service`
-- User: `echo`
-- WorkingDir: `/opt/echo`
-- Logs: `/var/log/echo/broker.log`
-
-**Worker** (on gaming-pc WSL):
-- Service: `echo-worker.service` (WSL systemd)
-- User: `marshal`
-- WorkingDir: `/opt/echo`
-- Logs: `/var/log/echo/worker.log`
-
-## Manual Operations
-
-### Check Service Status
-```bash
-# Broker
-ssh -i ~/.ssh/marshal marshal@echo.grid.local "systemctl status echo-broker"
-
-# Worker (via WSL)
-ssh -i ~/.ssh/id_rsa 'thassio victor'@gaming-pc.grid.local "wsl -d Ubuntu -e systemctl status echo-worker"
-```
-
-### View Logs
-```bash
-# Broker
-ssh -i ~/.ssh/marshal marshal@echo.grid.local "tail -f /var/log/echo/broker.log"
-
-# Worker
-ssh -i ~/.ssh/id_rsa 'thassio victor'@gaming-pc.grid.local "wsl -d Ubuntu -e tail -f /var/log/echo/worker.log"
-```
-
-### Restart Services
-```bash
-# Broker
-ssh -i ~/.ssh/marshal marshal@echo.grid.local "sudo systemctl restart echo-broker"
-
-# Worker
-ssh -i ~/.ssh/id_rsa 'thassio victor'@gaming-pc.grid.local "wsl -d Ubuntu -e sudo systemctl restart echo-worker"
-```
+`gaming-pc` is the old name of windows-pc (10.0.0.50, `gaming.grid.local` still points at it). Older documents in `docs/` use the old name.

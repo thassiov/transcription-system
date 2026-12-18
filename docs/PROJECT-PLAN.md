@@ -1,5 +1,7 @@
 # Echo - Transcription System Project Plan
 
+> Naming note (2026-12-18): the machine called `gaming-pc` in this document is now `windows-pc` (10.0.0.50). Echo is deployed by CI; see [deployment.md](deployment.md).
+
 ## Overview
 
 Echo is a distributed transcription system with speaker diarization. It consists of:

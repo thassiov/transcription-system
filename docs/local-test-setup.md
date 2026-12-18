@@ -1,5 +1,7 @@
 # Local Test Setup
 
+> Naming note (2026-12-18): the machine called `gaming-pc` in this document is now `windows-pc` (10.0.0.50). Echo is deployed by CI; see [deployment.md](deployment.md). The production stack no longer runs from a hand-copied compose file; this document is for development from portus.
+
 This document describes the local development/testing configuration where components run on different machines.
 
 ## Overview

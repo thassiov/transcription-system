@@ -1,5 +1,7 @@
 # Worker Implementation
 
+> Naming note (2026-12-18): the machine called `gaming-pc` in this document is now `windows-pc` (10.0.0.50). Echo is deployed by CI; see [deployment.md](deployment.md).
+
 The worker is a PGQueuer consumer that pulls transcription jobs from the queue, processes them with Speaches, and uploads results to the broker.
 
 ## Overview

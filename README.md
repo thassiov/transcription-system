@@ -298,11 +298,11 @@ For the grid.local home lab:
 | Service | Host | Port |
 |---------|------|------|
 | Broker | echo.grid.local | 8080 |
-| Worker | gaming-pc (WSL) | - |
+| Worker | windows-pc (Docker in WSL, GPU) | - (metrics 9091) |
 | PostgreSQL | postgres.grid.local | 5432 |
-| Speaches | gaming-pc | 8000 |
+| Speaches | windows-pc, Docker network only | 8000 (not published) |
 
-See [docs/PROJECT-PLAN.md](docs/PROJECT-PLAN.md) for detailed deployment.
+Deployment is automatic: a push to `main` builds and deploys what changed. See [docs/deployment.md](docs/deployment.md) for how it works and how to operate it.
 
 ## Monitoring
 
@@ -340,6 +340,8 @@ curl http://localhost:9001/health
 | [Worker](docs/worker-architecture.md) | Worker implementation details |
 | [Testing](docs/TEST_PLAN.md) | Test strategy and coverage |
 | [Observability](docs/observability.md) | Metrics and monitoring |
+| [Deployment](docs/deployment.md) | How Echo is deployed by CI, operated, rolled back and rebuilt |
+| [GPU watch](docs/gpu-watch.md) | The GPU watcher and how to read its log |
 
 ## License
 

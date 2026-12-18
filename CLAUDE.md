@@ -7,7 +7,7 @@ A self-hosted transcription system with speaker diarization using PGQueuer for j
 | Component | Location | DNS | Purpose |
 |-----------|----------|-----|---------|
 | **Broker** | LXC 119 on pve-personal | echo.grid.local | FastAPI + PGQueuer job queue |
-| **Worker** | gaming-pc (Docker/WSL) | - | GPU transcription via Speaches |
+| **Worker** | windows-pc (Docker in WSL, GPU) | - | GPU transcription via Speaches, plus the GPU watch |
 | **Client** | Any machine | N/A | Batch processing CLI |
 
 ## Documentation
@@ -22,6 +22,8 @@ All design documents are in `docs/`:
 | `worker-implementation.md` | Worker with PGQueuer |
 | `progress-reporting.md` | Real-time progress via NOTIFY |
 | `remote-client.md` | Docker client for local files |
+| `deployment.md` | How Echo is deployed by CI, operated, rolled back and rebuilt |
+| `gpu-watch.md` | The GPU watcher: why, what it does, how to read its log |
 
 ## Architecture
 
@@ -146,15 +148,10 @@ make test-e2e
 
 ## Deployment
 
-Managed via Ansible in `/storage/dev/personal/grid.local/ansible/`:
+Deployed by Forgejo Actions, not by hand. A push to `main` runs `.forgejo/workflows/deploy.yml`: it tests, builds the images that changed, and deploys them
+(broker: Terraform and Ansible to container 119; worker stack: Docker Compose on windows-pc, through the runner labelled `windows-gpu`). Forgejo
+(`git.grid.local:3000/thassiov/echo`) is the main remote and mirrors every push to GitHub.
 
-```bash
-# Full deployment
-ansible-playbook playbooks/echo.yml
-
-# Broker only
-ansible-playbook playbooks/echo-broker.yml
-
-# Worker only  
-ansible-playbook playbooks/echo-worker.yml
-```
+- Redeploy or roll back: run the workflow by hand with no inputs, or with `version=<tag>` (broker) or `worker_version=<tag>` (worker). Tags are 8-character commit hashes.
+- Full description, secrets, operating notes and how to rebuild: `docs/deployment.md`. The GPU watcher: `docs/gpu-watch.md`. The folder map: `deploy/README.md`.
+- The Ansible playbooks in the grid.local repository that older notes mention are not used for Echo any more.

@@ -122,7 +122,7 @@ scrape_configs:
 
   - job_name: 'echo-worker'
     static_configs:
-      - targets: ['gaming-pc.grid.local:9001']
+      - targets: ['windows-pc.grid.local:9091']   # the worker's metrics port 9090, published on 9091 on windows-pc
     relabel_configs:
       - source_labels: [__address__]
         target_label: instance
@@ -236,7 +236,7 @@ curl http://echo.grid.local:8080/health
 ### Worker Health
 
 ```bash
-curl http://gaming-pc.grid.local:9001/health
+curl http://windows-pc.grid.local:9091/health
 ```
 
 ```json

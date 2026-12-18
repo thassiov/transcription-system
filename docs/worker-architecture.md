@@ -1,5 +1,7 @@
 # Worker (whisper-server) Architecture
 
+> Status note (2026-12-18): this document describes the earlier `whisper-server` design, a REST service on port 9000. The worker that runs today is the PGQueuer worker in `worker/`, which takes jobs from PostgreSQL and calls Speaches (port 8000, Docker network only) on windows-pc, formerly called `gaming-pc`. See [worker-implementation.md](worker-implementation.md) and [deployment.md](deployment.md).
+
 ## Overview
 
 The Worker is responsible for transcribing audio/video files using WhisperX with optional speaker diarization. It runs on a GPU-equipped machine (gaming-pc with GTX 1650 4GB) and exposes a REST API for job submission and monitoring.
