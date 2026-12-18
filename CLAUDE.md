@@ -24,6 +24,7 @@ All design documents are in `docs/`:
 | `remote-client.md` | Docker client for local files |
 | `deployment.md` | How Echo is deployed by CI, operated, rolled back and rebuilt |
 | `gpu-watch.md` | The GPU watcher: why, what it does, how to read its log |
+| `client-install.md` | Installing the client (`deploy/client/install.sh`), using it, troubleshooting |
 
 ## Architecture
 

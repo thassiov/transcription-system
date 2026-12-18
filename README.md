@@ -342,6 +342,7 @@ curl http://localhost:9001/health
 | [Observability](docs/observability.md) | Metrics and monitoring |
 | [Deployment](docs/deployment.md) | How Echo is deployed by CI, operated, rolled back and rebuilt |
 | [GPU watch](docs/gpu-watch.md) | The GPU watcher and how to read its log |
+| [Client install](docs/client-install.md) | Installing the client on a workstation, using it, and the first real run |
 
 ## License
 

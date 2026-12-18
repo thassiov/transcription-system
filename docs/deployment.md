@@ -327,6 +327,8 @@ lib` repository.
 - The broker records `processing_time_seconds: 0.0` and `started_at: null` for finished jobs. The numbers are wrong; the transcripts are not affected. The
   worker's log has the real time.
 - `DELETE /jobs/<id>` returned 404 for a job that exists when tried on 2026-12-14. Not investigated.
+- Speaches can hang while loading the Whisper model (2026-12-18): the job stays in `picked` with no CPU, GPU or network activity until Speaches is restarted.
+  `gpu-watch` does not detect it yet. See `client-install.md`, section 7.
 - The GPU is sometimes lost inside the running Speaches container (2026-12-14 and 2026-12-17). The cause is not known. `gpu-watch` records it and restarts
   Speaches. See `gpu-watch.md`.
 - The worker needs the PostgreSQL address and password in two places (compose file and `worker.env`), and a change of address needs a redeploy.
@@ -337,8 +339,9 @@ lib` repository.
 
 ## 11. Not covered by CI yet
 
-- The client (`client/`): the watch-folder program that uploads recordings. It is not built or installed by any pipeline, and on 2026-12-17 it was not
-  installed on portus. See `remote-client.md`.
+- The client (`client/`): the watch-folder program that uploads recordings. No pipeline builds or installs it. It is installed on a workstation with
+  `deploy/client/install.sh`, as a systemd user service (portus, 2026-12-17, watching `~/Desktop/echo-inbox`). See `client-install.md`. Updating it means running
+  the script again.
 - The Grafana dashboards in `grafana/`: imported by hand.
 - Alerts: there is no alert for a stuck job or a lost GPU yet. The GPU watch logs to Loki and restarts Speaches, but nothing sends a message. This waits for a
   Discord or Slack webhook.
@@ -346,6 +349,7 @@ lib` repository.
 ## 12. Related
 
 - `gpu-watch.md`: the GPU watcher, in detail.
+- `client-install.md`: installing and running the client on a workstation, and what the first real run showed.
 - `architecture.md`, `architecture-pgqueuer.md`, `worker-architecture.md`, `broker-api.md`: how the code works.
 - `observability.md`: metrics and logs.
 - Runbook for windows-pc and the grid (symptom, cause, check and fix): workbench `infra/2026-12-12/docs/*-07-gotchas-and-runbook.md`.

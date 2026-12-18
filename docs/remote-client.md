@@ -1,5 +1,7 @@
 # Remote Client
 
+> Install note (2026-12-18): to run the client on a Linux workstation without Docker, as a systemd service, use `deploy/client/install.sh`. See [client-install.md](client-install.md).
+
 A containerized tool that runs on your local machine to batch-process video and audio files for transcription.
 
 ## Overview

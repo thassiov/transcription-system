@@ -1,0 +1,19 @@
+[Unit]
+Description=Echo client: uploads recordings from @INBOX@ for transcription
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@INSTALL_DIR@
+Environment=PYTHONPATH=@INSTALL_DIR@
+Environment=ECHO_CLIENT_BROKER_URL=@BROKER_URL@
+Environment=ECHO_CLIENT_DATA_DIR=@INBOX@
+Environment=ECHO_CLIENT_REGISTRY_DIR=@REGISTRY_DIR@
+Environment=ECHO_CLIENT_POLL_INTERVAL=@POLL_INTERVAL@
+Environment=ECHO_CLIENT_MOVE_ORIGINAL=@MOVE_ORIGINAL@
+ExecStart=@INSTALL_DIR@/.venv/bin/python -m client --watch --json-logs
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=default.target

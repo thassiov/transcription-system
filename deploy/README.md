@@ -23,6 +23,8 @@ None of that is how Echo runs now. The old text is in the git history.
 | `docker/gpu-watch.sh`                     | The GPU watcher script                                                                                           |
 | `docker/tests/test_gpu_watch.sh`          | Tests for the watcher script. They run in CI                                                                     |
 | `docker/dev/`                             | Compose files for development and testing from portus. Not used in production                                    |
+| `client/install.sh`                       | Installs the client on a workstation as a systemd user service that watches a folder. See `docs/client-install.md` |
+| `client/echo-client.service.in`           | The service file template the installer fills in                                                                 |
 
 The workflow is `.forgejo/workflows/deploy.yml`.
 
@@ -35,6 +37,7 @@ The workflow is `.forgejo/workflows/deploy.yml`.
 | Roll the broker back               | Run the workflow with `version=<8-character commit tag>`                                                         |
 | Roll the worker back               | Run the workflow with `worker_version=<8-character commit tag>`                                                  |
 | See whether it is up               | `curl http://echo.grid.local:8080/health`, and `docker ps` on windows-pc (section 8.1 of the deployment document) |
+| Install the client on a workstation | `deploy/client/install.sh` (watches `~/Desktop/echo-inbox` by default)                                          |
 | Read what the GPU was doing        | Grafana, Loki, `{job="gpu-watch"}`                                                                               |
 | Change the broker's database URL   | Run `pipeline/ansible/secrets.yml` by hand (the command is in its header), then redeploy the broker             |
 | Change the worker's password       | Edit `worker.env` in `/var/lib/forgejo-runner/echo` on windows-pc, then redeploy the worker                     |

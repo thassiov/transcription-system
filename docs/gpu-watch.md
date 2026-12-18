@@ -208,7 +208,10 @@ checks fail. What the tests cannot do is make the real GPU fail: the restart on 
 ## 8. Limits and next steps
 
 - It has root access to the Docker engine on windows-pc (section 3).
-- It only watches Speaches. A GPU problem that does not show in `nvidia-smi -L` (for example an out of memory error during a job) is not detected.
+- It only watches Speaches. A GPU problem that does not show in `nvidia-smi -L` is not detected. Two are possible: an out of memory error during a job, and the hang of 2026-12-18.
+  On that day Speaches stopped inside `Loading model Systran/faster-whisper-small` with no CPU, GPU or network activity, while `nvidia-smi` and a CUDA test both worked. The job stayed in `picked`
+  for more than ten minutes and the watcher saw a healthy GPU. Ways to catch it: a second probe that sends a short real transcription request every few minutes and restarts Speaches when it
+  does not answer within a minute, or a check that no job has been `picked` for more than a few minutes while the GPU load is 0%. Neither exists yet. Details: `client-install.md`, section 7.
 - It does not alert. When the webhook for Discord or Slack exists, add a Grafana alert on `{job="gpu-watch", level="error"}` and on a missing heartbeat (no
   line for 10 minutes), and one on
   jobs that stay `picked` for more than a few minutes.
