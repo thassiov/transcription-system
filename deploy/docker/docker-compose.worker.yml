@@ -100,5 +100,43 @@ services:
       retries: 3
       start_period: 900s  # 15 min for model downloads on slow connections
 
+  # -------------------------------------------------------------------------
+  # GPU watch
+  # -------------------------------------------------------------------------
+  # Checks every 10 seconds that the GPU works inside Speaches, logs every change (stdout and Loki, {job="gpu-watch"}), and restarts
+  # Speaches when the GPU is lost. Written after the GPU was lost inside the running Speaches container on 2026-12-14 and 2026-12-17
+  # for a reason that is not known yet; the log it keeps is meant to show what the machine was doing at the time.
+  # It reuses the worker image (it has bash, curl and nvidia-smi from the runtime) and borrows the host's docker binary and socket.
+  # The socket gives root on the engine, which is acceptable here: this machine runs nothing else that is exposed.
+  # -------------------------------------------------------------------------
+  gpu-watch:
+    image: docker-registry.grid.local:5000/echo/worker:${ECHO_WORKER_TAG:-latest}
+    container_name: gpu-watch
+    user: root
+    entrypoint: ["/bin/bash", "/gpu-watch.sh"]
+    dns:
+      - 10.0.0.1
+    environment:
+      - TARGET=speaches
+      - LOKI_URL=http://loki.grid.local:3100/loki/api/v1/push
+    volumes:
+      - ./gpu-watch.sh:/gpu-watch.sh:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /usr/bin/docker:/usr/bin/docker:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [utility]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "find /tmp/gpu-watch-alive -mmin -1 | grep -q ."]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
 volumes:
   hf_cache:

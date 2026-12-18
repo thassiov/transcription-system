@@ -68,7 +68,7 @@ jobs:
               files=$(git diff --name-only "$BEFORE" HEAD)
             fi
             echo "$files" | grep -Eq '^(broker/|shared/|deploy/docker/Dockerfile\.broker|deploy/pipeline/|pyproject\.toml)' && broker=true
-            echo "$files" | grep -Eq '^(worker/|shared/|deploy/docker/Dockerfile\.worker|deploy/docker/docker-compose|pyproject\.toml)' && worker=true
+            echo "$files" | grep -Eq '^(worker/|shared/|deploy/docker/Dockerfile\.worker|deploy/docker/docker-compose|deploy/docker/gpu-watch|deploy/docker/tests/|pyproject\.toml)' && worker=true
           fi
           echo "broker=$broker worker=$worker rollback=$rollback broker_tag=$broker_tag worker_tag=$worker_tag"
           { echo "broker=$broker"; echo "worker=$worker"; echo "rollback=$rollback"; echo "broker_tag=$broker_tag"; echo "worker_tag=$worker_tag"; } >> "$GITHUB_OUTPUT"
@@ -79,6 +79,8 @@ jobs:
     runs-on: host
     steps:
       - uses: actions/checkout@v4
+      - name: Tests for the GPU watch script
+        run: bash deploy/docker/tests/test_gpu_watch.sh
       - name: Unit tests on Python 3.11, the version the images use
         run: |
           docker run --rm -v "$PWD:/src:ro" -w /tmp python:3.11-slim bash -c '
@@ -175,6 +177,7 @@ jobs:
           # The checkout is temporary; the compose file and the patches that Speaches mounts must stay in place.
           install -m 644 deploy/docker/docker-compose.worker.yml "$STACK/docker-compose.worker.yml"
           install -m 644 deploy/docker/docker-compose.windows-pc.yml "$STACK/docker-compose.windows-pc.yml"
+          install -m 755 deploy/docker/gpu-watch.sh "$STACK/gpu-watch.sh"
           mkdir -p "$STACK/patches" && cp -f worker/patches/* "$STACK/patches/"
           test -f "$STACK/worker.env" || { echo "missing $STACK/worker.env (ECHO_DB_PASSWORD, placed by hand)"; exit 1; }
       - name: Pull the worker image and start the stack
@@ -192,3 +195,16 @@ jobs:
           done
           docker logs --tail 30 echo-worker || true
           exit 1
+      - name: Check that the GPU watch runs and reaches Loki
+        run: |
+          for i in $(seq 1 24); do
+            docker logs gpu-watch 2>&1 | grep -q 'gpu-watch started' && break
+            sleep 5
+          done
+          docker logs --tail 5 gpu-watch
+          docker logs gpu-watch 2>&1 | grep -q 'gpu-watch started' || { echo "gpu-watch did not start"; exit 1; }
+          # The line goes to Loki as it is logged. A missing line is a warning, not a failure: Loki being down must not block a deploy.
+          sleep 5
+          n=$(curl -s -m10 -G "http://loki.grid.local:3100/loki/api/v1/query_range" --data-urlencode 'query={job="gpu-watch"}' \
+                --data-urlencode "start=$(( $(date +%s) - 300 ))000000000" --data-urlencode 'limit=5' | grep -o 'gpu-watch started' | wc -l)
+          if [ "$n" -ge 1 ]; then echo "Loki has the start line ($n)"; else echo "::warning::the gpu-watch start line is not in Loki yet"; fi
