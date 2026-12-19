@@ -296,6 +296,17 @@ See section 3.4. To restart the worker stack by hand: `docker compose -f docker-
 `/var/lib/forgejo-runner/echo`, as the user `runner` (`sudo -u runner`). Never use `docker start` for Speaches (its startup depends on compose), and never
 `down -v`.
 
+### 8.3a After a power cut on pve-personal
+
+On 2026-12-18 pve-personal lost power (the journal ends at 13:50:45 and the host booted at 13:52:33). Postgres (CT 109) was recovering when the broker (CT 119) started. The broker tried to
+connect once, failed, and exited. An OCI container has no restart policy, so the container stopped and stayed stopped for 23 hours until someone noticed. Authelia (CT 113) stopped the same way.
+
+Since commit of 2026-12-19 the broker waits for the database at startup, with backoff (1, 2, 4, 8 then 10 seconds), for up to `ECHO_DATABASE_CONNECT_WAIT_SECONDS` (300). It logs "Database not ready,
+waiting" for each attempt. A wrong password still fails at once. If the broker is stopped after a power cut anyway, start it: `ssh marshal@10.0.0.12 "sudo pct start 119"`, then check `/health`.
+
+Other OCI containers that need a database and have no retry can stop the same way. The shared deploy library has no start order yet (planned for `grid-deploy-lib` v9: a `startup` order so that
+Postgres and Valkey start first).
+
 ### 8.4 After a reboot of windows-pc
 
 Nothing to do. WSL starts at boot, the engine starts, and all containers restart through their restart policy. Allow about two minutes. If a deploy fails

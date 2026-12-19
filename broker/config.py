@@ -49,6 +49,14 @@ class Settings(BaseSettings):
     )
     database_pool_min: int = Field(default=2, ge=1)
     database_pool_max: int = Field(default=10, ge=1)
+    database_connect_wait_seconds: int = Field(
+        default=300,
+        ge=0,
+        description=(
+            "How long the broker keeps retrying at startup when the database is not accepting connections yet "
+            "(for example while Postgres recovers after a power cut). 0 means try once and fail."
+        ),
+    )
 
     # Storage
     storage_dir: Path = Field(
