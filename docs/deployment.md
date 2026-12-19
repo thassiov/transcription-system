@@ -245,8 +245,16 @@ None of these is in the repository.
 | Proxmox, OPNsense, Terraform state, SSH keys | Forgejo repository secrets: `PVE_PASSWORD`, `PG_CONN_STR`, `OPNSENSE_API_KEY`, `OPNSENSE_API_SECRET`, `HOMELAB_SSH_KEY`, `MARSHAL_SSH_KEY` | `deploy-broker` |
 | GitHub deploy key                        | The push mirror's own setting in Forgejo                        | The mirror to GitHub                                     |
 
-To change the broker's database password, change it in PostgreSQL and 1Password, then run the secrets playbook (the command is in the header of
-`secrets.yml`), then redeploy the broker.
+To change the database password of the `echo` role (done on 2026-12-19; use the same steps again if it ever leaks):
+
+1. Store the new value in 1Password (`postgres-echo`) first, so it cannot be lost.
+2. Run `ALTER ROLE echo WITH PASSWORD '...'` in Postgres (CT 109, through `pct exec`, with the statement on standard input so the password is not in a process list).
+3. Run the secrets playbook (the command is in the header of `deploy/pipeline/ansible/secrets.yml`), then restart the broker: `sudo pct reboot 119` on pve-personal.
+4. On windows-pc, write the new value into `worker.env` (as the user `runner`, mode 600), then recreate the worker from the stack folder:
+   `sudo -u runner sh -c "cd /var/lib/forgejo-runner/echo && ECHO_WORKER_TAG=<tag> docker compose -f docker-compose.worker.yml -f docker-compose.windows-pc.yml --env-file worker.env up -d --force-recreate --no-deps echo-worker"`.
+5. Check that the old value is rejected, and send a short recording through the client. Delete any backup of the old `worker.env`.
+
+Do steps 2 to 4 close together: between step 2 and the restarts, new connections from the old broker and worker fail (existing ones keep working).
 
 ## 7. Forgejo and GitHub
 
